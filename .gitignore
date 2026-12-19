@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.cache/
+settings.json
+settings.tmp.json
+appearance.json
+follow.json
+favorites.json
+*.log

@@ -24,7 +24,8 @@ from core import (BASE, DEFAULT_URL, MapStore, fetch, parse_url, position_from_u
 from ballistics import load_height, load_weapons, supported_weapons, solve, terrain_reach
 from data_updates import compare_catalogs
 from following import MapFollower, resolve_map, search_servers
-from hotkeys import HotkeyListener
+from hotkeys import (DEFAULT_HOTKEY, HotkeyListener, bindings_for, hotkey_from_event,
+                     normalize_hotkey)
 from mapview import MapViewport
 from grid_coords import (column_name, grid_levels, keypad_coordinate, keypad_digit,
                          scale_bar_levels, visible_cells, visible_lines)
@@ -118,6 +119,7 @@ class App:
         self.plan = self.load_plan()
         self.appearance = self.load_appearance()
         self.appearance_window = None
+        self.hotkey_config = self.load_hotkey_config()
         self.overlay = None
         self.overlay_state = self.load_overlay_state()
         self.sync_points()
@@ -150,14 +152,14 @@ class App:
         self.room_notice = tk.StringVar(value='房间只同步地图，点位在本地保存。')
         self.data_status = tk.StringVar(value='数据加载中')
         self.hotkey_status = tk.StringVar(value='正在注册全局快捷键……')
+        self.hotkey_hint = tk.StringVar(
+            value=f'右键选点  ·  滚轮缩放  ·  {self.hotkey_config["label"]} 截图定位')
         self.result = tk.StringVar(value='选好炮位和目标，即可在本地计算')
         self.setup_ui()
         if self.overlay_state.get('enabled'):
             root.after(120, self.show_overlay)
         self.update_coords()
-        self.hotkeys = HotkeyListener(lambda: self.events.put(('capture', 0, None)),
-                                     lambda s: self.events.put(('hotkey_status', 0, s)))
-        self.hotkeys.start()
+        self.start_hotkeys()
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.poll()
         self.load_catalog()
@@ -305,6 +307,48 @@ class App:
         return colors
 
     @staticmethod
+    def load_hotkey_config():
+        try:
+            saved = json.loads((HOME / 'hotkey.json').read_text('utf-8'))
+        except (OSError, ValueError):
+            return dict(DEFAULT_HOTKEY)
+        return normalize_hotkey(saved) or dict(DEFAULT_HOTKEY)
+
+    def save_hotkey_config(self):
+        try:
+            write_cache(HOME / 'hotkey.json',
+                        json.dumps(self.hotkey_config, ensure_ascii=False).encode('utf-8'))
+        except OSError as exc:
+            self.status.set('快捷键保存失败：' + str(exc))
+
+    def start_hotkeys(self):
+        self.hotkeys = HotkeyListener(lambda: self.events.put(('capture', 0, None)),
+                                     lambda s: self.events.put(('hotkey_status', 0, s)),
+                                     bindings=bindings_for(self.hotkey_config))
+        self.hotkeys.start()
+
+    def apply_hotkey_config(self, config):
+        normalized = normalize_hotkey(config)
+        if normalized is None:
+            return False
+        if normalized == self.hotkey_config:
+            return True
+        old = getattr(self, 'hotkeys', None)
+        if old is not None:
+            old.stop()
+            thread = getattr(old, 'thread', None)
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=2)
+        self.hotkey_config = normalized
+        self.save_hotkey_config()
+        if getattr(self, 'hotkey_hint', None) is not None:
+            self.hotkey_hint.set(f'右键选点  ·  滚轮缩放  ·  {normalized["label"]} 截图定位')
+        self.hotkey_status.set('正在重新注册全局快捷键……')
+        self.start_hotkeys()
+        self.status.set(f'截图快捷键已改为 {normalized["label"]}。')
+        return True
+
+    @staticmethod
     def load_overlay_state():
         state = {'enabled': False, 'x': None, 'y': None}
         try:
@@ -366,8 +410,11 @@ class App:
             self.appearance_window.lift()
             return
         original = self.appearance.copy()
+        original_hotkey = self.hotkey_config.copy()
+        pending_hotkey = [self.hotkey_config.copy()]
+        recording = [False]
         window = self.appearance_window = tk.Toplevel(self.root)
-        window.title('地图样式设置')
+        window.title('设置')
         window.configure(background=BG)
         window.transient(self.root)
         window.resizable(False, False)
@@ -404,6 +451,8 @@ class App:
                 except OSError as exc:
                     messagebox.showerror('保存失败', str(exc), parent=window)
                     return
+                if pending_hotkey[0] != original_hotkey:
+                    self.apply_hotkey_config(pending_hotkey[0])
             else:
                 self.appearance = original
                 self.draw()
@@ -420,9 +469,75 @@ class App:
             ttk.Button(table, text='选择颜色', command=lambda k=key, t=title: choose(k,t)).grid(
                 row=row, column=3, padx=(10, 0), pady=3)
             swatches[key] = (swatch, value)
+        tk.Frame(panel, background=BORDER, height=1).pack(fill='x', pady=(4, 12))
+        ttk.Label(panel, text='截图快捷键', font=('Microsoft YaHei UI', 11, 'bold')).pack(anchor='w')
+        hotkey_row = ttk.Frame(panel)
+        hotkey_row.pack(fill='x', pady=(8, 4))
+        hotkey_text = tk.StringVar(value=pending_hotkey[0]['label'])
+        entry = ttk.Entry(hotkey_row, textvariable=hotkey_text, width=24, state='readonly', justify='center')
+        entry.pack(side='left')
+        record_button = ttk.Button(hotkey_row, text='录制新快捷键')
+        record_button.pack(side='left', padx=(8, 0))
+        reset_hotkey_button = ttk.Button(hotkey_row, text='恢复 F8')
+        reset_hotkey_button.pack(side='left', padx=(6, 0))
+        help_text = '点击“录制新快捷键”后按下组合键，Esc 取消。非功能键需搭配 Ctrl、Shift、Alt 或 Win；备用 Ctrl+Shift+F8 保留。'
+        hotkey_help = ttk.Label(panel, text=help_text, style='Muted.TLabel', wraplength=430)
+        hotkey_help.pack(anchor='w', pady=(0, 12))
+
+        def cancel_record():
+            if not recording[0]:
+                return
+            recording[0] = False
+            try:
+                record_button.configure(text='录制新快捷键')
+                hotkey_help.configure(text=help_text)
+            except tk.TclError:
+                pass
+
+        def start_record():
+            if recording[0]:
+                cancel_record()
+                return
+            if self.appearance_window is not window or not window.winfo_exists():
+                return
+            recording[0] = True
+            record_button.configure(text='等待按键…')
+            hotkey_help.configure(text='请按下新的组合键；按 Esc 取消。')
+            entry.focus_set()
+
+        def reset_hotkey():
+            cancel_record()
+            pending_hotkey[0] = dict(DEFAULT_HOTKEY)
+            hotkey_text.set(pending_hotkey[0]['label'])
+            hotkey_help.configure(text='已恢复默认 F8。点击保存后生效。')
+
+        def on_key(event):
+            if not recording[0]:
+                return
+            if event.keysym == 'Escape':
+                cancel_record()
+                return 'break'
+            try:
+                captured = hotkey_from_event(event)
+            except ValueError as exc:
+                hotkey_help.configure(text=str(exc))
+                return 'break'
+            if captured is None:
+                return 'break'
+            pending_hotkey[0] = captured
+            hotkey_text.set(captured['label'])
+            recording[0] = False
+            record_button.configure(text='录制新快捷键')
+            hotkey_help.configure(text=f'已记录：{captured["label"]}。点击保存后生效。')
+            return 'break'
+
+        record_button.configure(command=start_record)
+        reset_hotkey_button.configure(command=reset_hotkey)
+        entry.bind('<KeyPress>', on_key)
+        entry.bind('<FocusOut>', lambda event: cancel_record())
         footer = ttk.Frame(panel)
         footer.pack(fill='x')
-        ttk.Button(footer, text='恢复默认', command=reset).pack(side='left')
+        ttk.Button(footer, text='恢复默认颜色', command=reset).pack(side='left')
         ttk.Button(footer, text='保存', command=lambda: finish(True), style='Primary.TButton').pack(side='right')
         ttk.Button(footer, text='取消', command=lambda: finish(False)).pack(side='right', padx=6)
         window.protocol('WM_DELETE_WINDOW', lambda: finish(False))
@@ -441,7 +556,7 @@ class App:
         identity = ttk.Frame(header)
         identity.pack(side='left')
         ttk.Label(identity, text='Squad 地图计算器', style='Title.TLabel').pack(anchor='w')
-        ttk.Label(identity, text='右键选点  ·  滚轮缩放  ·  F8 截图定位', style='Muted.TLabel').pack(anchor='w', pady=(1, 0))
+        ttk.Label(identity, textvariable=self.hotkey_hint, style='Muted.TLabel').pack(anchor='w', pady=(1, 0))
         ttk.Button(header, text='设置', command=self.appearance_dialog).pack(side='right', padx=(6, 0))
         self.update_button = ttk.Button(header, text='更新数据', command=self.update_data, state='disabled')
         self.update_button.pack(side='right', padx=(6, 0))

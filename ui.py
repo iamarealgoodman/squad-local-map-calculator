@@ -30,6 +30,7 @@ from grid_coords import (column_name, grid_levels, keypad_coordinate, keypad_dig
                          scale_bar_levels, visible_cells, visible_lines)
 from targets import TargetPlan
 from target_results import TargetResultsPanel
+from overlay import TargetOverlay
 from markers import draw_mortar, draw_target
 from handcursors import create_grab_cursor
 from mapcaption import detect_caption
@@ -117,6 +118,8 @@ class App:
         self.plan = self.load_plan()
         self.appearance = self.load_appearance()
         self.appearance_window = None
+        self.overlay = None
+        self.overlay_state = self.load_overlay_state()
         self.sync_points()
         self.solutions = {}
         self.terrain_range = None
@@ -149,6 +152,8 @@ class App:
         self.hotkey_status = tk.StringVar(value='正在注册全局快捷键……')
         self.result = tk.StringVar(value='选好炮位和目标，即可在本地计算')
         self.setup_ui()
+        if self.overlay_state.get('enabled'):
+            root.after(120, self.show_overlay)
         self.update_coords()
         self.hotkeys = HotkeyListener(lambda: self.events.put(('capture', 0, None)),
                                      lambda s: self.events.put(('hotkey_status', 0, s)))
@@ -299,6 +304,63 @@ class App:
             pass
         return colors
 
+    @staticmethod
+    def load_overlay_state():
+        state = {'enabled': False, 'x': None, 'y': None}
+        try:
+            saved = json.loads((HOME / 'overlay.json').read_text('utf-8'))
+        except (OSError, ValueError):
+            return state
+        if isinstance(saved, dict):
+            state['enabled'] = saved.get('enabled') is True
+            for key in ('x', 'y'):
+                value = saved.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    state[key] = int(value)
+        return state
+
+    def save_overlay_state(self):
+        try:
+            write_cache(HOME / 'overlay.json',
+                        json.dumps(self.overlay_state, ensure_ascii=False).encode('utf-8'))
+        except OSError as exc:
+            self.status.set('置顶显示设置保存失败：' + str(exc))
+
+    def show_overlay(self):
+        if getattr(self, 'overlay', None) is not None:
+            self.overlay.resume()
+            self.update_target_results(self.weapon_options.get(self.weapon_choice.get()))
+            return
+        state = self.overlay_state
+        position = (state.get('x'), state.get('y')) if state.get('x') is not None and state.get('y') is not None else None
+        self.overlay = TargetOverlay(self.root, self.close_overlay, self.overlay_moved, position)
+        weapon = self.weapon_options.get(self.weapon_choice.get())
+        self.overlay.update_results(self.plan, self.solutions, weapon.get('unit') if weapon else None)
+        state['enabled'] = True
+        if getattr(self, 'target_results', None) is not None:
+            self.target_results.set_overlay_state(True)
+        self.save_overlay_state()
+
+    def close_overlay(self):
+        overlay = getattr(self, 'overlay', None)
+        self.overlay = None
+        if overlay is not None:
+            overlay.destroy()
+        self.overlay_state['enabled'] = False
+        if getattr(self, 'target_results', None) is not None:
+            self.target_results.set_overlay_state(False)
+        self.save_overlay_state()
+
+    def toggle_overlay(self):
+        if getattr(self, 'overlay', None) is not None:
+            self.close_overlay()
+        else:
+            self.show_overlay()
+
+    def overlay_moved(self, x, y):
+        self.overlay_state.update(x=int(x), y=int(y))
+        self.save_overlay_state()
+
     def appearance_dialog(self):
         if self.appearance_window is not None and self.appearance_window.winfo_exists():
             self.appearance_window.lift()
@@ -426,7 +488,7 @@ class App:
         workspace = ttk.Frame(s)
         workspace.pack(fill='both', expand=True)
         self.target_results = TargetResultsPanel(workspace, self.select_target, self.copy_result,
-                                                 self.delete_active_target)
+                                                 self.delete_active_target, self.toggle_overlay)
         self.target_results.pack(side='right', fill='y', padx=(8, 0))
         map_shell = tk.Frame(workspace, background=BORDER, padx=1, pady=1)
         map_shell.pack(side='left', fill='both', expand=True)
@@ -1392,10 +1454,13 @@ class App:
         self.update_target_results(weapon)
 
     def update_target_results(self, weapon):
+        unit = weapon.get('unit') if weapon else None
         panel = getattr(self, 'target_results', None)
         if panel is not None:
-            panel.update_results(self.plan, self.solutions, weapon.get('unit') if weapon else None,
-                                 self.terrain_range)
+            panel.update_results(self.plan, self.solutions, unit, self.terrain_range)
+        overlay = getattr(self, 'overlay', None)
+        if overlay is not None:
+            overlay.update_results(self.plan, self.solutions, unit)
 
     @staticmethod
     def angle_text(result, weapon):
@@ -1462,6 +1527,8 @@ class App:
         self.registration = None
         self.status.set('正在截图定位……' if hotkey else '3 秒后截图，请切回游戏打开地图。')
         self.root.withdraw()
+        if getattr(self, 'overlay', None) is not None:
+            self.overlay.suspend()
         self.capture_after = self.root.after(180 if hotkey else 3000, self.finish_capture)
 
     def finish_capture(self):
@@ -1475,6 +1542,8 @@ class App:
             self.capture_pending = False
             self.root.deiconify()
             self.root.lift()
+            if getattr(self, 'overlay', None) is not None:
+                self.overlay.resume()
 
     def load_image(self):
         path = filedialog.askopenfilename(filetypes=[('地图截图', '*.png *.jpg *.jpeg *.webp *.bmp')])
@@ -1575,6 +1644,8 @@ class App:
             self.capture_after = None
         if self.capture_pending:
             self.root.deiconify()
+            if getattr(self, 'overlay', None) is not None:
+                self.overlay.resume()
         self.capture_pending = False
         self.image = self.registration = self.map_bounds = self.last_region = None
         self.clear_points()
@@ -2184,6 +2255,10 @@ class App:
         self.cancel_zoom_render()
         self.cancel_pan_render()
         self.hotkeys.stop()
+        overlay = getattr(self, 'overlay', None)
+        self.overlay = None
+        if overlay is not None:
+            overlay.destroy()
         self.root.destroy()
 
 

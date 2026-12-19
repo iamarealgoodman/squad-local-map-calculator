@@ -6,11 +6,12 @@ from theme import ACTIVE, ACCENT, BORDER, DANGER, FONT, MUTED, PANEL, TEXT
 
 
 class TargetResultsPanel(ttk.Frame):
-    def __init__(self, parent, select, copy, delete):
+    def __init__(self, parent, select, copy, delete, overlay=None):
         super().__init__(parent, style='Panel.TFrame', padding=(9, 10), width=320)
         self.pack_propagate(False)
         self.select = select
         self.copy = copy
+        self.overlay = overlay
         self.rows = {}
         self.targets = {}
         self.solutions = {}
@@ -60,9 +61,18 @@ class TargetResultsPanel(ttk.Frame):
         footer.pack(fill='x', pady=(10, 0))
         self.feedback = ttk.Label(footer, text='悬浮目标查看详情', style='PanelMuted.TLabel')
         self.feedback.pack(anchor='w', pady=(0, 6))
-        self.delete_button = ttk.Button(footer, text='删除选中目标', command=delete,
+        actions = ttk.Frame(footer, style='Panel.TFrame')
+        actions.pack(fill='x')
+        self.overlay_button = ttk.Button(actions, text='置顶显示', command=overlay,
+                                         state='normal' if overlay is not None else 'disabled')
+        self.overlay_button.pack(side='left')
+        self.delete_button = ttk.Button(actions, text='删除选中目标', command=delete,
                                         style='Danger.TButton', state='disabled')
-        self.delete_button.pack(anchor='e')
+        self.delete_button.pack(side='right')
+
+    def set_overlay_state(self, active):
+        self.overlay_button.configure(text='关闭置顶显示' if active else '置顶显示',
+                                      style='Primary.TButton' if active else 'TButton')
 
     def scroll(self, event):
         self.canvas.yview_scroll(-1 if event.delta > 0 else 1, 'units')

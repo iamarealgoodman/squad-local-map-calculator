@@ -6,6 +6,7 @@ settings.tmp.json
 appearance.json
 follow.json
 favorites.json
+overlay.json
 *.log
 build/
 dist/

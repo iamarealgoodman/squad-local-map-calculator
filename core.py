@@ -12,6 +12,8 @@ from tempfile import NamedTemporaryFile
 import cv2
 import numpy as np
 
+from grid_coords import base_roll_x, calibration_source_sha256
+
 DEFAULT_URL = ('https://www.squad.wiki/#/tools/mortar?map=tallil&w=Mortar'
                '&layer=Tallil_Invasion_v2_CL&m=2908.4%2C2557.8'
                '&t=3546.9%2C2241.6&tab=input')
@@ -56,6 +58,26 @@ def build_url(url, mortar, target):
     return urlunsplit((parts.scheme, parts.netloc, '/', '', fragment))
 
 
+def shift_url_positions_x(url, delta, width):
+    """Shift saved horizontal map coordinates through a wrap-around boundary."""
+    parts, params = parse_url(url)
+    for key in ('m', 't'):
+        if not params.get(key):
+            continue
+        shifted = []
+        for item in params[key].split(';'):
+            try:
+                x, y = (float(value) for value in item.split(',')[:2])
+                if not (np.isfinite(x) and np.isfinite(y)):
+                    raise ValueError
+                shifted.append(f'{(x + delta) % width:.6f},{y:.6f}')
+            except ValueError:
+                shifted.append(item)
+        params[key] = ';'.join(shifted)
+    return urlunsplit((parts.scheme, parts.netloc, '', '',
+                       '/tools/mortar?' + urlencode(params)))
+
+
 def fetch(url):
     req = Request(url, headers={'User-Agent': 'SC-Screenshot-Bridge/0.1', 'Cache-Control': 'no-cache'})
     with urlopen(req, timeout=25) as response:
@@ -74,6 +96,17 @@ def write_cache(path, data):
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def correct_reference_image(image, slug, source_hash=None):
+    """Undo a recorded horizontal wrap in a community reference bitmap."""
+    expected = calibration_source_sha256(slug)
+    if expected and source_hash and expected != str(source_hash).upper():
+        return image
+    shift = base_roll_x(slug)
+    if not shift:
+        return image
+    return np.ascontiguousarray(np.roll(image, shift, axis=1))
 
 
 def change_map_url(url, slug):
@@ -183,6 +216,7 @@ class MapStore:
             if image is None:
                 raise ValueError('下载的底图无法读取，请稍后重试。')
             write_cache(path, raw)
+        image = correct_reference_image(image, slug, meta.get('baseSourceSha256'))
         self.refs[slug] = (meta, image)
         return meta, image
 

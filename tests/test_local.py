@@ -6,9 +6,13 @@ import numpy as np
 from PIL import Image
 
 from ballistics import HeightField, solve, terrain_reach
-from core import DEFAULT_URL, change_map_url, parse_url, reference_bounds
+from core import (DEFAULT_URL, change_map_url, correct_reference_image, parse_url,
+                  reference_bounds, shift_url_positions_x)
 from grid_coords import (keypad_coordinate, keypad_digit, scale_bar_levels,
-                         grid_extent, grid_levels, visible_cells, visible_lines)
+                         base_roll_x, grid_extent, grid_levels, grid_offset,
+                         calibration_source_sha256, legacy_coordinate_shift,
+                         legacy_coordinate_width,
+                         visible_cells, visible_lines)
 from mapview import MapViewport
 from ui import App
 from targets import TargetPlan
@@ -40,6 +44,55 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(grid_extent(2400.0001,2400),(2400,2400))
         self.assertEqual(list(visible_lines(0,1,600,100,0,600,True)),[100,200,400,500])
         self.assertEqual(list(visible_cells(-300,1,900,500,300)),[(1,150),(2,400)])
+
+    def test_mutaha_reference_bitmap_wrap_calibration(self):
+        self.assertEqual(grid_offset('mutaha'), (0.0, 0.0))
+        self.assertEqual(grid_offset('narva'), (0.0, 0.0))
+        self.assertEqual(base_roll_x('mutaha'), 16)
+        self.assertEqual(base_roll_x('narva'), 0)
+        self.assertEqual(legacy_coordinate_shift('mutaha'), 10.76171875)
+        self.assertEqual(legacy_coordinate_width('mutaha'), 2755)
+        # squad.wiki's bitmap moved the leftmost 16 pixels to the right edge.
+        sample = np.arange(20).reshape(1, 20)
+        corrected = correct_reference_image(sample, 'mutaha')
+        np.testing.assert_array_equal(corrected, [[4, 5, 6, 7, 8, 9, 10, 11, 12,
+                                                  13, 14, 15, 16, 17, 18, 19,
+                                                  0, 1, 2, 3]])
+        self.assertIs(correct_reference_image(sample, 'narva'), sample)
+        # A later upstream bitmap is left untouched until its new contents
+        # have been checked, rather than applying an old wrap twice.
+        changed = correct_reference_image(sample, 'mutaha', '0' * 64)
+        self.assertIs(changed, sample)
+        # Once the bitmap is restored, the game origin and heightmap bounds
+        # both start at zero; no hidden grid offset is needed.
+        self.assertEqual(list(visible_lines(0, 1, 1000, 300, 0, 1000)),
+                         [0.0, 300.0, 600.0, 900.0])
+        self.assertEqual(keypad_coordinate(300, 0), 'B1-7-7')
+        self.assertEqual(keypad_coordinate(600, 0), 'C1-7-7')
+        cells = list(visible_cells(0, 1, 2755, 2755, 300))
+        self.assertEqual(len(cells), 10)
+        self.assertAlmostEqual(cells[0][1], 150)
+        # Only the first 55 m of column J is inside the bitmap, so its label is
+        # centred in the visible part instead of outside the map.
+        self.assertAlmostEqual(cells[9][1], 2727.5)
+
+    def test_legacy_mutaha_points_move_with_wrapped_bitmap(self):
+        url = ('https://www.squad.wiki/#/tools/mortar?map=mutaha&w=Mortar'
+               '&m=2748.5,100&t=10.25,200')
+        moved = shift_url_positions_x(url, 10.76171875, 2755)
+        params = parse_url(moved)[1]
+        mortar = tuple(float(v) for v in params['m'].split(','))
+        target = tuple(float(v) for v in params['t'].split(','))
+        self.assertAlmostEqual(mortar[0], 4.26171875, places=6)
+        self.assertAlmostEqual(mortar[1], 100)
+        self.assertAlmostEqual(target[0], 21.01171875, places=6)
+        self.assertAlmostEqual(target[1], 200)
+
+        plan = TargetPlan.restore({'mortar': [2748.5, 100], 'targets': [
+            {'id': 2, 'position': [10.25, 200]}]})
+        plan.shift_x(10.76171875, 2755)
+        self.assertAlmostEqual(plan.mortar[0], 4.26171875)
+        self.assertAlmostEqual(plan.targets[0]['position'][0], 21.01171875)
     def test_ballistic_solution_hits_target_in_forward_simulation(self):
         for distance, height in [(100,0),(500,30),(1000,-40)]:
             result = solve(MORTAR, SHELL, (0,0),(distance,0),100,100+height)

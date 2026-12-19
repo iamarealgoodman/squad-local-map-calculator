@@ -1,0 +1,14 @@
+{
+  "schema": 2,
+  "maps": {
+    "mutaha": {
+      "x": 0.0,
+      "y": 0.0,
+      "roll_x": 16,
+      "legacy_shift": 10.76171875,
+      "legacy_width": 2755,
+      "source_sha256": "CFEB95CA4BBD25759DE796FE3CF49F2E81E6F29DBC9B058370A3ADB13CE9818E",
+      "note": "squad.wiki 底图向左循环错移了 16 个 4096 像素：把最右侧 16 像素移回最左侧后，底图原点、高度图与游戏网格一致"
+    }
+  }
+}

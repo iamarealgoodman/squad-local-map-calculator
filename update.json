@@ -1,13 +1,14 @@
 {
-  "version": "1.3.0",
-  "title": "自动检查程序更新",
+  "version": "1.3.1",
+  "title": "校准 Mutaha 与游戏内网格",
   "notes": [
-    "启动时自动检查计算器新版本，有更新时弹窗提醒。",
-    "优先从国内可访问的 Gitee 获取版本信息和安装包，并在不可用时回退 GitHub。",
-    "主界面底部显示当前版本，可随时手动检查更新。"
+    "修复 Mutaha 社区底图向左循环错移 16 像素的问题，把最右侧误放的一列移回最左侧。",
+    "修复后底图、2 米高度图与游戏原生网格重新对齐，大格、小格、行列标签和悬浮坐标与游戏内标点一致。",
+    "旧版本保存的 Mutaha 炮位与目标会随修正后的地形一起移动，升级后仍落在原来的建筑或地面上。",
+    "底图、高度图与武器数据继续独立自动更新。"
   ],
   "downloads": {
-    "gitee": "https://gitee.com/geng_shen_admin/squad-local-map-calculator/releases/download/v1.3.0/SquadMapCalculator-Setup-1.3.0.exe",
-    "github": "https://github.com/iamarealgoodman/squad-local-map-calculator/releases/download/v1.3.0/SquadMapCalculator-Setup-1.3.0.exe"
+    "gitee": "https://gitee.com/geng_shen_admin/squad-local-map-calculator/releases/download/v1.3.1/SquadMapCalculator-Setup-1.3.1.exe",
+    "github": "https://github.com/iamarealgoodman/squad-local-map-calculator/releases/download/v1.3.1/SquadMapCalculator-Setup-1.3.1.exe"
   }
 }

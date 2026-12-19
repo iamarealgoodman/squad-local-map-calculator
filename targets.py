@@ -35,6 +35,15 @@ class TargetPlan:
         return {'mortar': self.mortar, 'targets': self.targets,
                 'active_id': self.active_id, 'next_id': self.next_id}
 
+    def shift_x(self, delta, width):
+        """Move saved locations with a corrected wrap-around reference bitmap."""
+        if self.mortar is not None:
+            self.mortar = ((self.mortar[0] + delta) % width, self.mortar[1])
+        for target in self.targets:
+            x, y = target['position']
+            target['position'] = ((x + delta) % width, y)
+        return self
+
     @classmethod
     def restore(cls, data):
         def point(p):

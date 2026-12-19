@@ -20,14 +20,16 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageGrab, ImageTk
 
 from core import (BASE, DEFAULT_URL, MapStore, fetch, parse_url, position_from_url, change_map_url,
-                  register, map_view_bounds, reference_bounds, build_url, write_cache)
+                  register, map_view_bounds, reference_bounds, build_url, write_cache,
+                  shift_url_positions_x)
 from ballistics import load_height, load_weapons, supported_weapons, solve, terrain_reach
 from data_updates import compare_catalogs
 from following import MapFollower, resolve_map, search_servers
 from hotkeys import (DEFAULT_HOTKEY, HotkeyListener, bindings_for, hotkey_from_event,
                      normalize_hotkey)
 from mapview import MapViewport
-from grid_coords import (column_name, grid_levels, keypad_coordinate, keypad_digit,
+from grid_coords import (column_name, grid_levels, grid_offset, keypad_coordinate,
+                         keypad_digit, legacy_coordinate_shift, legacy_coordinate_width,
                          scale_bar_levels, visible_cells, visible_lines)
 from targets import TargetPlan
 from target_results import TargetResultsPanel
@@ -173,8 +175,14 @@ class App:
     def load_url(self):
         self.map_selected = False
         try:
-            url = json.loads((HOME / 'settings.json').read_text('utf-8'))['url']
-            parse_url(url)
+            data = json.loads((HOME / 'settings.json').read_text('utf-8'))
+            url = data['url']
+            params = parse_url(url)[1]
+            if int(data.get('version', 0)) < 3 and params.get('map') == 'mutaha':
+                delta = legacy_coordinate_shift('mutaha')
+                width = legacy_coordinate_width('mutaha')
+                if delta and width:
+                    url = shift_url_positions_x(url, delta, width)
             self.map_selected = True
             return url
         except (OSError, ValueError, KeyError):
@@ -184,10 +192,25 @@ class App:
     def load_plan(self):
         try:
             data = json.loads((HOME / 'settings.json').read_text('utf-8'))
+            legacy = int(data.get('version', 0)) < 3
             if isinstance(data.get('other_plans'), dict):
-                self.other_plans = data['other_plans']
+                self.other_plans = {}
+                for slug, value in data['other_plans'].items():
+                    other = TargetPlan.restore(value)
+                    if legacy and slug == 'mutaha':
+                        delta = legacy_coordinate_shift(slug)
+                        width = legacy_coordinate_width(slug)
+                        if delta and width:
+                            other.shift_x(delta, width)
+                    self.other_plans[slug] = other.export()
             if data.get('plan_map') == parse_url(self.url)[1]['map'] and isinstance(data.get('plan'), dict):
-                return TargetPlan.restore(data['plan'])
+                plan = TargetPlan.restore(data['plan'])
+                if legacy and data.get('plan_map') == 'mutaha':
+                    delta = legacy_coordinate_shift('mutaha')
+                    width = legacy_coordinate_width('mutaha')
+                    if delta and width:
+                        plan.shift_x(delta, width)
+                return plan
         except (OSError, ValueError, KeyError, TypeError):
             pass
         plan = TargetPlan(mortar=self.points['m'])
@@ -1979,6 +2002,7 @@ class App:
     def draw_grid(self, padding):
         v = self.viewport
         width, height = self.meta['w'], self.meta['h']
+        offset_x, offset_y = grid_offset(self.meta.get('slug'))
         iw, ih = self.reference.size
         left, top = v.to_screen(0, 0)
         scale_x, scale_y = iw*v.scale/width, ih*v.scale/height
@@ -1995,23 +2019,25 @@ class App:
         for step_index in range(len(levels)-1, -1, -1):
             step = levels[step_index]
             options = styles[min(step_index, len(styles)-1)]
-            for x in visible_lines(left, scale_x, width, step, -padding, v.width+padding, step_index > 0):
+            for x in visible_lines(left, scale_x, width, step, -padding, v.width+padding,
+                                   step_index > 0, offset_x):
                 self.canvas.create_line(x,max(-padding,top),x,min(v.height+padding,bottom), **options)
-            for y in visible_lines(top, scale_y, height, step, -padding, v.height+padding, step_index > 0):
+            for y in visible_lines(top, scale_y, height, step, -padding, v.height+padding,
+                                   step_index > 0, offset_y):
                 self.canvas.create_line(max(-padding,left),y,min(v.width+padding,right),y, **options)
         subcell = cell/3
         if (len(levels) > 1 and subcell * min(scale_x, scale_y) >= 40
                 and not getattr(self,'_zoom_interacting',False)):
-            columns = math.ceil(width / subcell)
-            rows = math.ceil(height / subcell)
-            first_col = max(0, int(math.floor((-padding-left)/(subcell*scale_x))))
-            last_col = min(columns-1, int(math.floor((v.width+padding-left)/(subcell*scale_x))))
-            first_row = max(0, int(math.floor((-padding-top)/(subcell*scale_y))))
-            last_row = min(rows-1, int(math.floor((v.height+padding-top)/(subcell*scale_y))))
+            columns = math.ceil((width + offset_x) / subcell)
+            rows = math.ceil((height + offset_y) / subcell)
+            first_col = max(0, int(math.floor((-padding-left)/(subcell*scale_x) + offset_x/subcell)))
+            last_col = min(columns-1, int(math.floor((v.width+padding-left)/(subcell*scale_x) + offset_x/subcell)))
+            first_row = max(0, int(math.floor((-padding-top)/(subcell*scale_y) + offset_y/subcell)))
+            last_row = min(rows-1, int(math.floor((v.height+padding-top)/(subcell*scale_y) + offset_y/subcell)))
             for col in range(first_col, last_col+1):
-                x = left + col*subcell*scale_x
+                x = left + (col*subcell-offset_x)*scale_x
                 for row in range(first_row, last_row+1):
-                    y = top + row*subcell*scale_y
+                    y = top + (row*subcell-offset_y)*scale_y
                     self.canvas.create_image(x+3, y+2, image=self.digit_image(keypad_digit(col,row)),
                                              anchor='nw')
 
@@ -2046,6 +2072,7 @@ class App:
             return
         v = self.viewport
         width, height = self.meta['w'], self.meta['h']
+        offset_x, offset_y = grid_offset(self.meta.get('slug'))
         iw, ih = self.reference.size
         left, top = v.to_screen(0, 0)
         scale_x, scale_y = iw*v.scale/width, ih*v.scale/height
@@ -2068,11 +2095,11 @@ class App:
                                     tags=('grid_axes',))
 
         if axis_bottom-axis_top >= 22:
-            for index, center in visible_cells(left,scale_x,width,v.width,cell):
+            for index, center in visible_cells(left,scale_x,width,v.width,cell,offset_x):
                 if labels_above or labels_left or center-axis_left >= 20:
                     label(center,label_y,column_name(index))
         if axis_right-axis_left >= 22:
-            for index, center in visible_cells(top,scale_y,height,v.height,cell):
+            for index, center in visible_cells(top,scale_y,height,v.height,cell,offset_y):
                 if labels_above or labels_left or center-axis_top >= 20:
                     label(label_x,center,str(index+1))
 
@@ -2100,7 +2127,9 @@ class App:
                 self.canvas.delete('pointer_coordinate')
                 self._pointer_items = None
             return
-        coordinate = keypad_coordinate(*metres,cell=self.grid_cell_size())
+        offset_x, offset_y = grid_offset(self.meta.get('slug'))
+        coordinate = keypad_coordinate(*metres, cell=self.grid_cell_size(),
+                                       offset_x=offset_x, offset_y=offset_y)
         if getattr(self,'_pointer_items',None) is None:
             background = self.canvas.create_rectangle(0,0,0,0,fill='#24332b',outline='#738679',
                                                       tags=('pointer_coordinate',))
@@ -2482,7 +2511,7 @@ class App:
             if self.plan.targets:
                 params['t'] = ';'.join(','.join(f'{v:.1f}' for v in t['position']) for t in self.plan.targets)
             self.url = urlunsplit((parts.scheme,parts.netloc,'','','/tools/mortar?'+urlencode(params)))
-            data = {'version':2, 'url':self.url, 'plan_map':params['map'], 'plan':self.plan.export(),
+            data = {'version':3, 'url':self.url, 'plan_map':params['map'], 'plan':self.plan.export(),
                     'other_plans':self.other_plans}
             temporary = HOME/'settings.tmp.json'
             temporary.write_text(json.dumps(data,ensure_ascii=False),'utf-8')

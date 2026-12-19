@@ -18,7 +18,7 @@ a = Analysis(
     [str(root / 'app.py')],
     pathex=[str(root)],
     binaries=[],
-    datas=[],
+    datas=[(str(root / 'grid_calibration.json'), '.')],
     hiddenimports=hidden_imports,
     hookspath=[],
     hooksconfig={},

@@ -4,9 +4,15 @@
 
 ## 安装版
 
-Windows 安装程序可以在 [GitHub Releases](https://github.com/iamarealgoodman/squad-local-map-calculator/releases) 下载。安装包已内置 Python 运行环境和全部依赖，无需另外安装 Python。
+Windows 安装程序可以在 [Gitee 发行版](https://gitee.com/geng_shen_admin/squad-local-map-calculator/releases) 或 [GitHub Releases](https://github.com/iamarealgoodman/squad-local-map-calculator/releases) 下载。安装包已内置 Python 运行环境和全部依赖，无需另外安装 Python。
 
 默认安装到当前用户目录，并创建开始菜单和桌面快捷方式，可在“应用和功能”中卸载。安装版的地图缓存、点位设置、跟服记录和服务器收藏保存在 `%LOCALAPPDATA%\SquadMapCalculator`，升级或卸载程序不会删除这些个人数据。
+
+## 程序更新
+
+程序每次启动后会在后台检查 `update.json` 版本清单：优先连接 Gitee，连接失败或镜像尚未同步时自动回退到 GitHub。发现新版本会弹出更新说明，并可选择“从 Gitee 下载”或“从 GitHub 下载”；点击后由默认浏览器下载新版安装程序。没有新版本或暂时断网时不会打断使用。主界面右下角显示当前版本，点击即可手动检查。
+
+程序版本和地图、武器数据分开更新。更新安装程序不会清除已经保存的炮位、目标、收藏和缓存；地图与武器数据仍在启动时独立检查。发布新版本前同步更新 `update.json` 中的版本号、更新说明和两个下载地址，再同时推送 Gitee 与 GitHub，确保安装包上传完成后用户才会收到提示。
 
 ## 启动与使用
 
@@ -91,4 +97,4 @@ Windows 上双击 `start.cmd`。需要 Python 3.10 或更高版本；当前电�
 .\packaging\build_installer.ps1
 ```
 
-成品位于 `dist\SquadMapCalculator-Setup-1.2.1.exe`。`build_installer.ps1` 会自动查找本机安装的 `ISCC.exe`，也可以通过 `ISCC` 环境变量指定 Inno Setup 编译器位置。
+成品位于 `dist\SquadMapCalculator-Setup-1.3.0.exe`。`build_installer.ps1` 会自动查找本机安装的 `ISCC.exe`，也可以通过 `ISCC` 环境变量指定 Inno Setup 编译器位置。

@@ -1,0 +1,13 @@
+{
+  "version": "1.3.0",
+  "title": "自动检查程序更新",
+  "notes": [
+    "启动时自动检查计算器新版本，有更新时弹窗提醒。",
+    "优先从国内可访问的 Gitee 获取版本信息和安装包，并在不可用时回退 GitHub。",
+    "主界面底部显示当前版本，可随时手动检查更新。"
+  ],
+  "downloads": {
+    "gitee": "https://gitee.com/geng_shen_admin/squad-local-map-calculator/releases/download/v1.3.0/SquadMapCalculator-Setup-1.3.0.exe",
+    "github": "https://github.com/iamarealgoodman/squad-local-map-calculator/releases/download/v1.3.0/SquadMapCalculator-Setup-1.3.0.exe"
+  }
+}

@@ -37,6 +37,8 @@ from handcursors import create_grab_cursor
 from mapcaption import detect_caption
 from raster import RasterPyramid
 from theme import BG, PANEL, BORDER, TEXT, MUTED, ACCENT, ACTIVE, FOLLOW, MAP_BG, configure_theme, configure_titlebar
+from app_updates import check_for_update
+from __version__ import __version__
 
 def app_home():
     if getattr(sys, 'frozen', False):
@@ -97,6 +99,9 @@ class App:
         self.favorite_generation = 0
         self.data_updating = False
         self.update_report_window = None
+        self.app_update_window = None
+        self.app_update_checking = False
+        self.available_update = None
         self.bundle_lock = threading.RLock()
         self.bundles = {}
         self.resources = (self.store, self.bundles, self.bundle_lock)
@@ -163,6 +168,7 @@ class App:
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.poll()
         self.load_catalog()
+        self.root.after(800, self.check_app_update)
 
     def load_url(self):
         self.map_selected = False
@@ -645,10 +651,17 @@ class App:
         status_label = ttk.Label(footer, textvariable=self.status, style='Muted.TLabel', wraplength=950)
         status_label.pack(side='left', fill='x', expand=True)
         footer.bind('<Configure>', lambda event: status_label.configure(wraplength=max(200,event.width-235)))
-        credit = tk.Label(s, text='数据来源于战术小队中文社区', background=BG, foreground=ACCENT,
+        credits = ttk.Frame(s)
+        credits.pack(fill='x', pady=(4, 0))
+        credit = tk.Label(credits, text='数据来源于战术小队中文社区', background=BG, foreground=ACCENT,
                           cursor='hand2', font=('Microsoft YaHei UI', 9, 'underline'))
-        credit.pack(anchor='w', pady=(4, 0))
+        credit.pack(side='left')
         credit.bind('<Button-1>', lambda event: webbrowser.open('https://www.squad.wiki/#/'))
+        self.version_label = tk.Label(
+            credits, text=f'当前版本 v{__version__} · 检查更新', background=BG, foreground=MUTED,
+            cursor='hand2', font=('Microsoft YaHei UI', 9))
+        self.version_label.pack(side='right')
+        self.version_label.bind('<Button-1>', lambda event: self.check_app_update(manual=True))
 
     def load_catalog(self):
         def work():
@@ -761,6 +774,114 @@ class App:
             self.data_status.set('数据已是最新 · ' + str(self.store.index.get('build', '')))
         if self.follower.active and self.follow_target:
             self.apply_follow_map(*self.follow_target)
+
+    def check_app_update(self, manual=False):
+        if getattr(self, 'closed', False):
+            return
+        if self.app_update_checking:
+            if manual:
+                self.status.set('正在检查程序更新，请稍候。')
+            return
+        if self.available_update is not None:
+            self.show_app_update_dialog()
+            return
+        self.app_update_checking = True
+        if manual:
+            self.version_label.configure(text=f'当前版本 v{__version__} · 正在检查…', foreground=MUTED)
+            self.status.set('正在检查程序新版本……')
+
+        def work():
+            result = check_for_update(__version__)
+            self.events.put(('app_update', 0, (result, manual)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def finish_app_update(self, result, manual=False):
+        self.app_update_checking = False
+        if result.update is not None:
+            update = self.available_update = result.update
+            self.version_label.configure(text=f'发现新版本 v{update.version} · 查看', foreground=ACCENT)
+            self.status.set(f'发现新版本 v{update.version}，可立即下载更新。')
+            self.show_app_update_dialog()
+            return
+        self.version_label.configure(text=f'当前版本 v{__version__} · 检查更新', foreground=MUTED)
+        if not manual:
+            return
+        if result.errors:
+            self.status.set('暂时无法连接程序更新服务，请检查网络后重试。')
+            messagebox.showwarning('无法检查更新',
+                                   '暂时无法连接 Gitee 或 GitHub 更新服务。\n\n'
+                                   '请检查网络连接后重试；已安装的程序可以继续正常使用。',
+                                   parent=self.root)
+        else:
+            self.status.set(f'当前版本 v{__version__} 已是最新版本。')
+            messagebox.showinfo('检查更新', f'当前版本 v{__version__} 已是最新版本。', parent=self.root)
+
+    def show_app_update_dialog(self):
+        update = self.available_update
+        if update is None or getattr(self, 'closed', False):
+            return
+        existing = getattr(self, 'app_update_window', None)
+        if existing is not None and existing.winfo_exists():
+            existing.deiconify()
+            existing.lift()
+            existing.focus_force()
+            return
+        window = self.app_update_window = tk.Toplevel(self.root)
+        window.title('发现程序新版本')
+        window.configure(background=BG)
+        window.transient(self.root)
+        panel = ttk.Frame(window, padding=(20, 18))
+        panel.pack(fill='both', expand=True)
+        ttk.Label(panel, text='程序更新', style='Muted.TLabel').pack(anchor='w')
+        ttk.Label(panel, text=f'发现新版本 v{update.version}',
+                  font=('Microsoft YaHei UI', 16, 'bold')).pack(anchor='w', pady=(2, 0))
+        ttk.Label(panel, text=f'{update.title}  ·  当前版本 v{__version__}',
+                  style='Muted.TLabel').pack(anchor='w', pady=(3, 12))
+        notes = tk.Text(panel, wrap='word', font=('Microsoft YaHei UI', 10),
+                        height=max(5, min(11, len(update.notes) + 2)), padx=14, pady=12,
+                        relief='flat', borderwidth=0, background=PANEL, foreground=TEXT,
+                        highlightthickness=0, selectbackground=ACTIVE, selectforeground=TEXT)
+        notes.pack(fill='both', expand=True)
+        if update.notes:
+            notes.insert('end', '\n'.join('· ' + note for note in update.notes))
+        else:
+            notes.insert('end', '本次更新包含问题修复与使用体验改进。')
+        notes.configure(state='disabled')
+        ttk.Label(panel, text='点击下方按钮后，会用默认浏览器下载新版安装程序。',
+                  style='Muted.TLabel').pack(anchor='w', pady=(10, 0))
+        actions = ttk.Frame(panel)
+        actions.pack(fill='x', pady=(10, 0))
+        ttk.Button(actions, text='稍后提醒', command=window.destroy).pack(side='left')
+        for index, link in enumerate(update.downloads):
+            ttk.Button(
+                actions, text=link.label, style='Primary.TButton' if index == 0 else 'TButton',
+                command=lambda selected=link: self.open_update_download(selected),
+            ).pack(side='right', padx=(7, 0))
+        window.protocol('WM_DELETE_WINDOW', window.destroy)
+        window.update_idletasks()
+        window.geometry('610x410')
+        window.minsize(520, 330)
+        x = max(0, self.root.winfo_rootx() + (self.root.winfo_width() - 610) // 2)
+        y = max(0, self.root.winfo_rooty() + (self.root.winfo_height() - 410) // 2)
+        window.geometry(f'+{x}+{y}')
+        configure_titlebar(window)
+        window.lift()
+        window.focus_force()
+
+    def open_update_download(self, link):
+        try:
+            opened = webbrowser.open(link.url, new=2)
+        except Exception as exc:
+            opened = False
+            self.status.set('无法打开更新下载：' + str(exc))
+        if opened:
+            self.status.set(f'已打开「{link.label}」，请在浏览器中完成新版安装包下载。')
+        else:
+            self.status.set('无法调用浏览器打开更新下载。')
+            messagebox.showwarning(
+                '无法打开下载', f'未能调用默认浏览器。\n\n请手动打开以下地址下载：\n{link.url}',
+                parent=self.app_update_window if self.app_update_window is not None else self.root)
 
     def show_update_report(self):
         if self.update_report_window is not None and self.update_report_window.winfo_exists():
@@ -1371,6 +1492,9 @@ class App:
                     self.status.set('资源列表加载失败，请检查网络后重启：' + data)
                     self.update_button.configure(state='normal')
                     self.data_status.set('资源列表加载失败')
+                elif kind == 'app_update':
+                    result, manual = data
+                    self.finish_app_update(result, manual)
                 elif kind in ('data_current', 'data_updated', 'data_error'):
                     self.finish_data_update(kind, data)
                 elif kind in ('follow_map', 'follow_status', 'follow_end', 'follow_joined') and token == self.follower.generation:

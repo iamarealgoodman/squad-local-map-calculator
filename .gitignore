@@ -7,3 +7,5 @@ appearance.json
 follow.json
 favorites.json
 *.log
+build/
+dist/

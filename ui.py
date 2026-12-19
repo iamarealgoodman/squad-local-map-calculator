@@ -4,6 +4,7 @@ from ctypes import wintypes
 from datetime import datetime
 import json
 import math
+import os
 from pathlib import Path
 import queue
 import re
@@ -35,7 +36,17 @@ from mapcaption import detect_caption
 from raster import RasterPyramid
 from theme import BG, PANEL, BORDER, TEXT, MUTED, ACCENT, ACTIVE, FOLLOW, MAP_BG, configure_theme, configure_titlebar
 
-HOME = Path(__file__).resolve().parent
+def app_home():
+    if getattr(sys, 'frozen', False):
+        base = os.environ.get('LOCALAPPDATA')
+        root = Path(base) if base else Path.home() / 'AppData' / 'Local'
+        path = root / 'SquadMapCalculator'
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    return Path(__file__).resolve().parent
+
+
+HOME = app_home()
 DEFAULT_APPEARANCE = {'mortar': '#69dfb3', 'target': '#ff555f',
                       'range': '#ffad38', 'minimum_range': '#d89d68'}
 W_NAMES = {'Mortar': '81/82毫米迫击炮', 'Tech.Mortar': '皮卡迫击炮',

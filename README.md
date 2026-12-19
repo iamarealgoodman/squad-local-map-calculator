@@ -2,6 +2,12 @@
 
 独立桌面工具：手动选择地图，在高清原图上缩放、拖动、标记炮位和目标，直接显示方向、仰角、距离、高差与飞行时间。无需打开或跳转网页。截图仅用于把原图视角移动到游戏当前显示的区域。
 
+## 安装版
+
+Windows 安装程序可以在 [GitHub Releases](https://github.com/iamarealgoodman/squad-local-map-calculator/releases) 下载。安装包已内置 Python 运行环境和全部依赖，无需另外安装 Python。
+
+默认安装到当前用户目录，并创建开始菜单和桌面快捷方式，可在“应用和功能”中卸载。安装版的地图缓存、点位设置、跟服记录和服务器收藏保存在 `%LOCALAPPDATA%\SquadMapCalculator`，升级或卸载程序不会删除这些个人数据。
+
 ## 启动与使用
 
 Windows 上双击 `start.cmd`。需要 Python 3.10 或更高版本；当前电脑已配置环境。
@@ -63,3 +69,14 @@ Windows 上双击 `start.cmd`。需要 Python 3.10 或更高版本；当前电�
 ```
 
 测试覆盖热键、重复截图、状态清空、地形匹配、相机定位与缩放坐标、无截图直接选点、高度插值、弹道正向落点验证和不可达目标。
+
+## 打包安装程序
+
+安装程序由 PyInstaller 生成独立目录，再由 Inno Setup 6 封装。安装打包依赖后，在项目根目录运行：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+.\packaging\build_installer.ps1
+```
+
+成品位于 `dist\SquadMapCalculator-Setup-1.0.0.exe`。`build_installer.ps1` 会自动查找本机安装的 `ISCC.exe`，也可以通过 `ISCC` 环境变量指定 Inno Setup 编译器位置。

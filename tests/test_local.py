@@ -77,6 +77,18 @@ class LocalTests(unittest.TestCase):
         for target in boundary:
             solve(MORTAR,SHELL,mortar,target,field.at(*mortar),field.at(*target))
 
+    def test_terrain_reach_is_clipped_to_map_boundary(self):
+        field=HeightField(np.zeros((2,2),np.uint16),(-4000,8000,-4000,8000),1,0,'flat')
+        mortar=(300,2000)
+        boundary,maximum=terrain_reach(MORTAR,SHELL,field,mortar,bounds=(0,4000,0,4000))
+        self.assertEqual(boundary.shape,(180,2))
+        self.assertTrue(np.all(boundary[:,0] >= -1e-6))
+        self.assertTrue(np.all(boundary[:,0] <= 4000+1e-6))
+        self.assertTrue(np.all(boundary[:,1] >= -1e-6))
+        self.assertTrue(np.all(boundary[:,1] <= 4000+1e-6))
+        np.testing.assert_allclose(boundary[135],(0,2000),atol=1e-6)
+        self.assertAlmostEqual(maximum,max(np.linalg.norm(boundary-np.array(mortar),axis=1)))
+
     def test_camera_cursor_anchor_stays_fixed_after_zoom_and_pan_roundtrip(self):
         v=MapViewport(1200,700)
         v.fit((2000,1500,3000,2500))

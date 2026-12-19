@@ -1524,7 +1524,9 @@ class App:
             self.terrain_range = None
             if m and weapon and self.height:
                 try:
-                    self.terrain_range = terrain_reach(weapon, shell, self.height, m)
+                    meta = getattr(self, 'meta', None)
+                    bounds = (0, meta['w'], 0, meta['h']) if meta else None
+                    self.terrain_range = terrain_reach(weapon, shell, self.height, m, bounds)
                 except ValueError:
                     pass
         if not m:

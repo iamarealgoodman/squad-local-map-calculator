@@ -199,10 +199,12 @@ def range_limits(weapon, shell):
     return (minimum, legal[1]) if legal[1] is not None else None
 
 
-def terrain_reach(weapon, shell, height, mortar):
+def terrain_reach(weapon, shell, height, mortar, bounds=None):
     limits = range_limits(weapon, shell)
     if not limits:
         return None
+    left, right, top, bottom = bounds if bounds is not None else height.extent
+    x0, y0 = mortar
     mortar_height = height.at(*mortar)
     search_range = limits[1] * 1.25
     step = max(5, search_range / 160)
@@ -211,15 +213,31 @@ def terrain_reach(weapon, shell, height, mortar):
         return None
     bearings = np.radians(np.arange(0, 360, 2))
     east, south = np.sin(bearings), -np.cos(bearings)
-    x = mortar[0] + east[:, None] * distances
-    y = mortar[1] + south[:, None] * distances
-    elevation_delta = height.sample(x, y) - mortar_height
-    discriminant, elevation, flight = trajectory(weapon, shell, distances, elevation_delta)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        east_limit = np.where(east > 0, (right - x0) / east,
+                              np.where(east < 0, (left - x0) / east, np.inf))
+        south_limit = np.where(south > 0, (bottom - y0) / south,
+                               np.where(south < 0, (top - y0) / south, np.inf))
+    ray_limit = np.maximum(0.0, np.minimum(east_limit, south_limit))
     lo, hi = weapon['minElevation']
-    reachable = (np.isfinite(elevation_delta) & (discriminant >= 0)
-                 & (distances >= max(.01, shell.get('minDistance', 0)))
-                 & (lo <= elevation) & (elevation <= hi)
-                 & (flight <= weapon.get('projectileLifespan', float('inf'))))
+    minimum = max(.01, shell.get('minDistance', 0))
+    lifespan = weapon.get('projectileLifespan', float('inf'))
+
+    def reachable_at(px, py, distance):
+        elevation_delta = height.sample(px, py) - mortar_height
+        discriminant, elevation, flight = trajectory(weapon, shell, distance, elevation_delta)
+        return (np.isfinite(elevation_delta) & (discriminant >= 0)
+                & (distance >= minimum) & (lo <= elevation) & (elevation <= hi)
+                & (flight <= lifespan))
+
+    x = x0 + east[:, None] * distances
+    y = y0 + south[:, None] * distances
+    reachable = reachable_at(x, y, distances) & (distances <= ray_limit[:, None])
     furthest = np.max(np.where(reachable, distances, 0), axis=1)
-    boundary = np.column_stack((mortar[0] + east*furthest, mortar[1] + south*furthest))
+    edge_distance = np.maximum(ray_limit, 1.0)
+    edge_x = x0 + east * edge_distance
+    edge_y = y0 + south * edge_distance
+    at_edge = (ray_limit > .01) & reachable_at(edge_x, edge_y, edge_distance)
+    furthest = np.where(at_edge, ray_limit, furthest)
+    boundary = np.column_stack((x0 + east*furthest, y0 + south*furthest))
     return boundary, float(furthest.max())

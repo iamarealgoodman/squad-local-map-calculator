@@ -735,8 +735,7 @@ class App:
         def work():
             try:
                 fresh = MapStore(old_store.directory)
-                fresh.index = MapStore.validate_index(json.loads(fetch(BASE + '/mortar/index.json')))
-                fresh.weapon_data = json.loads(fetch(BASE + '/mortar/weapons.json'))
+                fresh.index, fresh.weapon_data = fresh.download_catalog()
                 weapons = supported_weapons(fresh.weapon_data)
                 if fresh.index == old_store.index and fresh.weapon_data == old_store.weapon_data:
                     self.events.put(('data_current', 0, None))
@@ -1510,7 +1509,7 @@ class App:
                     self.data_status.set('本地数据 · ' + str(self.store.index.get('build', '')))
                     self.load_map()
                     self.restore_follow()
-                    self.update_data(automatic=True)
+                    # 地图数据按需手动更新，启动时只使用本地缓存。
                 elif kind == 'catalog_error':
                     self.status.set('资源列表加载失败，请检查网络后重启：' + data)
                     self.update_button.configure(state='normal')

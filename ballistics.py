@@ -21,10 +21,16 @@ def cached_bytes(store, relative, version='', decode=lambda raw: raw):
             return decode(path.read_bytes())
         except (ValueError, cv2.error):
             pass
-    raw = fetch(BASE + '/mortar/' + relative)
-    result = decode(raw)
-    write_cache(path, raw)
-    return result
+    errors = []
+    for resource_url in store.resource_urls(relative):
+        try:
+            raw = fetch(resource_url)
+            result = decode(raw)
+            write_cache(path, raw)
+            return result
+        except Exception as exc:
+            errors.append(str(exc))
+    raise OSError('地图资源下载失败：' + '；'.join(errors))
 
 
 @dataclass

@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 
 from grid_coords import base_roll_x, calibration_source_sha256
+from data_sources import DATA_SOURCES, source_url
 
 DEFAULT_URL = ('https://www.squad.wiki/#/tools/mortar?map=tallil&w=Mortar'
                '&layer=Tallil_Invasion_v2_CL&m=2908.4%2C2557.8'
@@ -131,6 +132,7 @@ class MapStore:
         self.update_report = None
         self.refs = {}
         self.lock = threading.RLock()
+        self.catalog_source = None
 
     @staticmethod
     def validate_index(index):
@@ -156,6 +158,7 @@ class MapStore:
                     if not isinstance(data['weapons'], list) or not data['weapons']:
                         raise ValueError('武器列表无效。')
                     self.index, self.weapon_data = index, data['weapons']
+                    self._read_source()
                     report = data.get('update_report')
                     if isinstance(report, dict) and all(isinstance(report.get(key), list)
                                                         for key in ('maps', 'weapons', 'catalog')):
@@ -169,6 +172,52 @@ class MapStore:
                                       'update_report': self.update_report},
                                      ensure_ascii=False).encode('utf8'))
 
+    def _set_source(self, source):
+        self.catalog_source = source
+        write_cache(self.directory / 'catalog-source.json',
+                    json.dumps(source, ensure_ascii=False).encode('utf8'))
+
+    def _read_source(self):
+        if self.catalog_source is not None:
+            return self.catalog_source
+        try:
+            source = json.loads((self.directory / 'catalog-source.json').read_bytes())
+            if isinstance(source, dict) and source.get('root') and source.get('kind'):
+                self.catalog_source = source
+        except (OSError, ValueError, TypeError):
+            pass
+        if self.catalog_source is None:
+            self.catalog_source = DATA_SOURCES[-1]
+        return self.catalog_source
+
+    def _load_remote_catalog(self):
+        errors = []
+        for source in DATA_SOURCES:
+            try:
+                index = self.validate_index(json.loads(fetch(source_url(source, 'index.json'))))
+                weapons = json.loads(fetch(source_url(source, 'weapons.json')))
+                if not isinstance(weapons, list) or not weapons:
+                    raise ValueError('武器目录格式不正确。')
+                self._set_source(source)
+                return index, weapons
+            except Exception as exc:
+                errors.append(f"{source['label']}：{exc}")
+        raise OSError('；'.join(errors))
+
+    def download_catalog(self):
+        with self.lock:
+            index, weapons = self._load_remote_catalog()
+            self.index, self.weapon_data = index, weapons
+            return index, weapons
+
+    def resource_urls(self, relative):
+        active = self._read_source()
+        sources = []
+        if active:
+            sources.append(active)
+        sources.extend(source for source in DATA_SOURCES if source not in sources)
+        return [source_url(source, relative) for source in sources]
+
     def catalog(self):
         with self.lock:
             return self._catalog()
@@ -178,10 +227,18 @@ class MapStore:
         if self.index is None:
             index_file = self.directory / 'index.json'
             try:
-                data = index_file.read_bytes() if index_file.exists() else fetch(BASE + '/mortar/index.json')
-                index = json.loads(data)
-                self.validate_index(index)
-                write_cache(index_file, data)
+                if index_file.exists():
+                    data = index_file.read_bytes()
+                    index = json.loads(data)
+                    self.validate_index(index)
+                    self._read_source()
+                else:
+                    index, weapons = self._load_remote_catalog()
+                    data = json.dumps(index, ensure_ascii=False).encode('utf8')
+                    write_cache(index_file, data)
+                    write_cache(self.directory / 'weapons.json',
+                                json.dumps(weapons, ensure_ascii=False).encode('utf8'))
+                    self.weapon_data = weapons
             except Exception:
                 if not index_file.exists():
                     raise
@@ -205,18 +262,28 @@ class MapStore:
         filename = meta['img']['base']
         if not re.fullmatch(r'[a-zA-Z0-9_.-]+', filename):
             raise ValueError('地图资源路径不受支持。')
-        version = hashlib.sha256(str(self.index.get('build', '')).encode()).hexdigest()[:10]
+        version = hashlib.sha256((str(self.index.get('build', ''))
+                                  + str((self._read_source() or {}).get('root', ''))).encode()).hexdigest()[:10]
         path = self.directory / f'{slug}-{version}-{filename}'
         image = None
         if path.exists():
             image = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
         if image is None:
-            raw = fetch(f'{BASE}/mortar/{slug}/{filename}')
-            image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+            raw = None
+            for resource_url in self.resource_urls(f'{slug}/{filename}'):
+                try:
+                    raw = fetch(resource_url)
+                    image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+                    if image is not None:
+                        break
+                except Exception:
+                    pass
             if image is None:
                 raise ValueError('下载的底图无法读取，请稍后重试。')
             write_cache(path, raw)
-        image = correct_reference_image(image, slug, meta.get('baseSourceSha256'))
+        source = self._read_source() or {}
+        if source.get('kind') == 'community':
+            image = correct_reference_image(image, slug, meta.get('baseSourceSha256'))
         self.refs[slug] = (meta, image)
         return meta, image
 

@@ -8,6 +8,9 @@ if (-not (Test-Path $python)) {
 
 & $python (Join-Path $PSScriptRoot 'make_icon.py')
 & $python -m PyInstaller --noconfirm --clean (Join-Path $PSScriptRoot 'SquadMapCalculator.spec')
+if ($LASTEXITCODE -ne 0) {
+    throw "PyInstaller failed with exit code $LASTEXITCODE. The installer was not created."
+}
 
 $candidates = @(
     $env:ISCC,
@@ -20,4 +23,7 @@ if (-not $candidates) {
 }
 
 & ($candidates | Select-Object -First 1) (Join-Path $PSScriptRoot 'installer.iss')
+if ($LASTEXITCODE -ne 0) {
+    throw "Inno Setup failed with exit code $LASTEXITCODE."
+}
 Write-Host "Installer created in $root\dist"

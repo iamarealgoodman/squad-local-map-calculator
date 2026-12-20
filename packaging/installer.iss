@@ -1,5 +1,5 @@
 #define AppName "Squad 地图计算器"
-#define AppVersion "1.3.1"
+#define AppVersion "1.3.2"
 #define AppPublisher "iamarealgoodman"
 #define AppURL "https://gitee.com/geng_shen_admin/squad-local-map-calculator"
 

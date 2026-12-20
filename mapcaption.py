@@ -3,9 +3,14 @@ import asyncio
 from dataclasses import dataclass
 import re
 import sys
+import threading
 import unicodedata
 
 import cv2
+
+
+_engine = None
+_engine_lock = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -42,6 +47,16 @@ def parse_caption(lines, catalog):
     return None
 
 
+def _bundled_reader(image):
+    global _engine
+    from rapidocr import RapidOCR
+    with _engine_lock:
+        if _engine is None:
+            _engine = RapidOCR(params={'Global.log_level': 'error'})
+        result = _engine(image)
+    return list(result.txts or ())
+
+
 async def _read(gray):
     from winrt.windows.graphics.imaging import BitmapPixelFormat, SoftwareBitmap
     from winrt.windows.media.ocr import OcrEngine
@@ -60,10 +75,18 @@ async def _read(gray):
 
 def detect_caption(image, catalog):
     """Runs on the matching worker. No image files or online OCR services."""
-    if sys.platform != 'win32':
-        return None
     h, w = image.shape[:2]
     crop = image[int(h*.78):, int(w*.48):]
+    try:
+        hint = parse_caption(_bundled_reader(crop), catalog)
+        if hint:
+            return hint
+    except Exception:
+        # Keep the Windows recognizer as a fallback if the bundled models
+        # cannot run on this machine.
+        pass
+    if sys.platform != 'win32':
+        return None
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     scale = min(3., 1900/gray.shape[1], 900/gray.shape[0])
     gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)

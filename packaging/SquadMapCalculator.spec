@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
+from PyInstaller.utils.hooks import collect_data_files
 
 root = Path(SPECPATH).resolve().parent
 
@@ -12,18 +13,30 @@ hidden_imports = [
     'winrt.windows.graphics.imaging',
     'winrt.windows.media.ocr',
     'winrt.windows.storage.streams',
+    'onnxruntime',
+    'rapidocr.main',
+    'rapidocr.cal_rec_boxes.main',
+    'rapidocr.ch_ppocr_cls.main',
+    'rapidocr.ch_ppocr_det.main',
+    'rapidocr.ch_ppocr_rec.main',
+    'rapidocr.inference_engine.onnxruntime.main',
 ]
 
 a = Analysis(
     [str(root / 'app.py')],
     pathex=[str(root)],
     binaries=[],
-    datas=[(str(root / 'grid_calibration.json'), '.')],
+    datas=[(str(root / 'grid_calibration.json'), '.')] + collect_data_files('rapidocr'),
     hiddenimports=hidden_imports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['matplotlib', 'scipy', 'pandas', 'torch', 'IPython', 'pytest'],
+    excludes=[
+        'matplotlib', 'scipy', 'pandas', 'torch', 'IPython', 'ipykernel',
+        'ipywidgets', 'jupyter', 'notebook', 'PyQt5', 'PyQt6', 'PySide2',
+        'PySide6', 'pytest', 'paramiko', 'zmq', 'nacl', 'bcrypt',
+        'tqdm.notebook', 'tqdm.gui',
+    ],
     noarchive=False,
     optimize=0,
 )

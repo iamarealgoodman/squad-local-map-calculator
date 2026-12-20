@@ -4,8 +4,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 from core import DEFAULT_URL, parse_url
-from mapcaption import MapHint, parse_caption
+from mapcaption import MapHint, detect_caption, parse_caption
 from test_targets import make_app, Value
 from ui import App
 
@@ -24,6 +26,13 @@ class CaptionTests(unittest.TestCase):
         self.assertEqual(parse_caption(['Narva RAAS vl'], MAPS), MapHint('narva','v1'))
         self.assertIsNone(parse_caption(['Squad v9.2.1'], MAPS))
         self.assertIsNone(parse_caption(['Narva','Tallil'], MAPS))
+
+    def test_detect_caption_uses_bundled_ocr_text(self):
+        image = np.zeros((100, 100, 3), dtype=np.uint8)
+        with patch('mapcaption._bundled_reader', return_value=['300m', 'Tallil Outskirts Invasion v2']) as reader:
+            self.assertEqual(detect_caption(image, MAPS), MapHint('tallil', 'v2'))
+        reader.assert_called_once()
+        self.assertEqual(reader.call_args.args[0].shape, (22, 52, 3))
 
     def setUp(self):
         app = self.app = make_app()

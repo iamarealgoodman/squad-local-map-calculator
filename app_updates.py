@@ -1,8 +1,12 @@
 """Check the calculator's release manifest without blocking the UI."""
 
 from dataclasses import dataclass
+import hashlib
 import json
+import os
+from pathlib import Path
 import re
+import subprocess
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
@@ -20,14 +24,20 @@ MANIFEST_SOURCES = (
     ('GitHub', f'https://raw.githubusercontent.com/{GITHUB_OWNER}/{REPOSITORY}/main/update.json'),
 )
 MAX_MANIFEST_BYTES = 64 * 1024
+MAX_INSTALLER_BYTES = 512 * 1024 * 1024
+DOWNLOAD_CHUNK_BYTES = 256 * 1024
 DEFAULT_TIMEOUT = 6
+DOWNLOAD_TIMEOUT = 30
 VERSION_PATTERN = re.compile(r'^v?(\d+)\.(\d+)\.(\d+)$')
+SHA256_PATTERN = re.compile(r'^[0-9a-f]{64}$')
 
 
 @dataclass(frozen=True)
 class DownloadLink:
     label: str
     url: str
+    sha256: str = ''
+    size: int = 0
 
 
 @dataclass(frozen=True)
@@ -102,6 +112,12 @@ def parse_manifest(raw, source='Gitee', current=CURRENT_VERSION):
     if not isinstance(raw_downloads, dict):
         raise ValueError('版本清单缺少下载地址')
     links = {}
+    digest = str(data.get('sha256', '')).strip().lower()
+    if not SHA256_PATTERN.fullmatch(digest):
+        raise ValueError('版本清单缺少有效的安装包校验值')
+    size = data.get('size')
+    if type(size) is not int or not (0 < size <= MAX_INSTALLER_BYTES):
+        raise ValueError('版本清单中的安装包大小无效')
     for key, label, owner, host in (
             ('gitee', '从 Gitee 下载', GITEE_OWNER, 'gitee.com'),
             ('github', '从 GitHub 下载', GITHUB_OWNER, 'github.com')):
@@ -109,6 +125,8 @@ def parse_manifest(raw, source='Gitee', current=CURRENT_VERSION):
             links[key] = DownloadLink(
                 label,
                 _download_link(raw_downloads[key], owner, host),
+                digest,
+                size,
             )
     if not links:
         raise ValueError('版本清单中没有可用的下载地址')
@@ -147,3 +165,93 @@ def check_for_update(current=CURRENT_VERSION, sources=MANIFEST_SOURCES, fetcher=
         except Exception as exc:
             errors.append(f'{source}: {type(exc).__name__}')
     return UpdateCheck(None, () if confirmed_current else tuple(errors))
+
+
+def _file_matches(path, link):
+    if path.stat().st_size != link.size:
+        return False
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(DOWNLOAD_CHUNK_BYTES), b''):
+            digest.update(block)
+    return digest.hexdigest() == link.sha256
+
+
+def download_update(link, version, directory, progress=None,
+                    opener=urlopen, timeout=DOWNLOAD_TIMEOUT):
+    """Download and verify one mirror without relying on a browser."""
+    version_tuple(version)
+    if not SHA256_PATTERN.fullmatch(link.sha256) or not (0 < link.size <= MAX_INSTALLER_BYTES):
+        raise ValueError('更新安装包缺少有效的校验信息')
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f'SquadMapCalculator-Setup-{version}.exe'
+    if target.exists():
+        if _file_matches(target, link):
+            if progress:
+                progress(link.size, link.size)
+            return target
+        target.unlink()
+    partial = target.with_name(target.name + '.part')
+    if partial.exists():
+        partial.unlink()
+    request = Request(link.url, headers={
+        'User-Agent': f'SquadMapCalculator/{CURRENT_VERSION}',
+        'Accept': 'application/octet-stream',
+    })
+    received = 0
+    digest = hashlib.sha256()
+    try:
+        with opener(request, timeout=timeout) as response, partial.open('wb') as output:
+            header = response.headers.get('Content-Length')
+            if header and str(header).isdigit() and int(header) != link.size:
+                raise ValueError('服务器返回的安装包大小与版本清单不一致')
+            while True:
+                block = response.read(DOWNLOAD_CHUNK_BYTES)
+                if not block:
+                    break
+                received += len(block)
+                if received > link.size:
+                    raise ValueError('下载的安装包超过清单声明的大小')
+                digest.update(block)
+                output.write(block)
+                if progress:
+                    progress(received, link.size)
+        if received != link.size:
+            raise ValueError(f'安装包大小不符：应为 {link.size} 字节，实际为 {received} 字节')
+        if digest.hexdigest() != link.sha256:
+            raise ValueError('安装包 SHA-256 校验失败')
+        os.replace(partial, target)
+        return target
+    finally:
+        if partial.exists():
+            partial.unlink()
+
+
+def download_update_package(update, directory, progress=None, downloader=download_update):
+    """Try configured mirrors in order and return a verified installer path."""
+    errors = []
+    for link in update.downloads:
+        try:
+            return downloader(link, update.version, directory, progress=progress)
+        except Exception as exc:
+            errors.append(f'{link.label}：{exc}')
+    raise OSError('更新安装包下载失败：' + '；'.join(errors))
+
+
+def installer_arguments(path):
+    return [
+        str(path),
+        '/VERYSILENT',
+        '/NORESTART',
+        '/CLOSEAPPLICATIONS',
+        '/RELAUNCH=1',
+    ]
+
+
+def launch_update_installer(path, popen=subprocess.Popen):
+    path = Path(path)
+    if not path.is_file():
+        raise OSError('更新安装包不存在')
+    flags = getattr(subprocess, 'DETACHED_PROCESS', 0) | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+    return popen(installer_arguments(path), cwd=str(path.parent), close_fds=True, creationflags=flags)

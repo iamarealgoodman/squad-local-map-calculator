@@ -9,6 +9,7 @@ from pathlib import Path
 import queue
 import re
 import threading
+import time
 import tkinter as tk
 from tkinter import colorchooser, filedialog, messagebox, ttk
 import sys
@@ -39,7 +40,7 @@ from handcursors import create_grab_cursor
 from mapcaption import detect_caption
 from raster import RasterPyramid
 from theme import BG, PANEL, BORDER, TEXT, MUTED, ACCENT, ACTIVE, FOLLOW, MAP_BG, configure_theme, configure_titlebar
-from app_updates import check_for_update
+from app_updates import check_for_update, download_update_package, launch_update_installer
 from __version__ import __version__
 
 def app_home():
@@ -103,6 +104,12 @@ class App:
         self.update_report_window = None
         self.app_update_window = None
         self.app_update_checking = False
+        self.app_update_downloading = False
+        self.app_update_installing = False
+        self.app_update_error = False
+        self.app_update_generation = 0
+        self.app_update_percent = 0
+        self.app_update_message_text = ''
         self.available_update = None
         self.bundle_lock = threading.RLock()
         self.bundles = {}
@@ -822,8 +829,11 @@ class App:
         self.app_update_checking = False
         if result.update is not None:
             update = self.available_update = result.update
+            self.app_update_error = False
+            self.app_update_percent = 0
+            self.app_update_message_text = ''
             self.version_label.configure(text=f'发现新版本 v{update.version} · 查看', foreground=ACCENT)
-            self.status.set(f'发现新版本 v{update.version}，可立即下载更新。')
+            self.status.set(f'发现新版本 v{update.version}，可在程序内立即更新。')
             self.show_app_update_dialog()
             return
         self.version_label.configure(text=f'当前版本 v{__version__} · 检查更新', foreground=MUTED)
@@ -839,12 +849,37 @@ class App:
             self.status.set(f'当前版本 v{__version__} 已是最新版本。')
             messagebox.showinfo('检查更新', f'当前版本 v{__version__} 已是最新版本。', parent=self.root)
 
+    def _app_update_window_alive(self):
+        window = getattr(self, 'app_update_window', None)
+        try:
+            return window is not None and window.winfo_exists()
+        except tk.TclError:
+            return False
+
+    def _refresh_app_update_dialog(self):
+        if not self._app_update_window_alive():
+            return
+        try:
+            self.app_update_progressbar.configure(value=self.app_update_percent)
+            self.app_update_message_label.configure(text=self.app_update_message_text)
+            if self.app_update_installing:
+                self.app_update_primary.configure(state='disabled', text='正在安装…')
+            elif self.app_update_downloading:
+                self.app_update_primary.configure(
+                    state='disabled', text=f'正在下载 {self.app_update_percent}%')
+            elif self.app_update_error:
+                self.app_update_primary.configure(state='normal', text='重试更新')
+            else:
+                self.app_update_primary.configure(state='normal', text='立即更新')
+        except tk.TclError:
+            pass
+
     def show_app_update_dialog(self):
         update = self.available_update
         if update is None or getattr(self, 'closed', False):
             return
-        existing = getattr(self, 'app_update_window', None)
-        if existing is not None and existing.winfo_exists():
+        if self._app_update_window_alive():
+            existing = self.app_update_window
             existing.deiconify()
             existing.lift()
             existing.focus_force()
@@ -870,40 +905,114 @@ class App:
         else:
             notes.insert('end', '本次更新包含问题修复与使用体验改进。')
         notes.configure(state='disabled')
-        ttk.Label(panel, text='点击下方按钮后，会用默认浏览器下载新版安装程序。',
-                  style='Muted.TLabel').pack(anchor='w', pady=(10, 0))
+        if not self.app_update_message_text:
+            self.app_update_message_text = '点击“立即更新”后会在程序内下载并校验安装包，完成后自动安装并重启。'
+        self.app_update_message_label = ttk.Label(
+            panel, text=self.app_update_message_text, style='Muted.TLabel', wraplength=550)
+        self.app_update_message_label.pack(anchor='w', pady=(10, 0))
+        self.app_update_progressbar = ttk.Progressbar(
+            panel, mode='determinate', maximum=100, value=self.app_update_percent)
+        self.app_update_progressbar.pack(fill='x', pady=(8, 0))
         actions = ttk.Frame(panel)
         actions.pack(fill='x', pady=(10, 0))
-        ttk.Button(actions, text='稍后提醒', command=window.destroy).pack(side='left')
-        for index, link in enumerate(update.downloads):
-            ttk.Button(
-                actions, text=link.label, style='Primary.TButton' if index == 0 else 'TButton',
-                command=lambda selected=link: self.open_update_download(selected),
-            ).pack(side='right', padx=(7, 0))
+        self.app_update_later = ttk.Button(actions, text='稍后提醒', command=window.destroy)
+        self.app_update_later.pack(side='left')
+        self.app_update_primary = ttk.Button(
+            actions, text='立即更新', style='Primary.TButton', command=self.start_app_update)
+        self.app_update_primary.pack(side='right', padx=(7, 0))
+        self._refresh_app_update_dialog()
         window.protocol('WM_DELETE_WINDOW', window.destroy)
         window.update_idletasks()
-        window.geometry('610x410')
-        window.minsize(520, 330)
+        window.geometry('610x430')
+        window.minsize(520, 350)
         x = max(0, self.root.winfo_rootx() + (self.root.winfo_width() - 610) // 2)
-        y = max(0, self.root.winfo_rooty() + (self.root.winfo_height() - 410) // 2)
+        y = max(0, self.root.winfo_rooty() + (self.root.winfo_height() - 430) // 2)
         window.geometry(f'+{x}+{y}')
         configure_titlebar(window)
         window.lift()
         window.focus_force()
 
-    def open_update_download(self, link):
-        try:
-            opened = webbrowser.open(link.url, new=2)
-        except Exception as exc:
-            opened = False
-            self.status.set('无法打开更新下载：' + str(exc))
-        if opened:
-            self.status.set(f'已打开「{link.label}」，请在浏览器中完成新版安装包下载。')
-        else:
-            self.status.set('无法调用浏览器打开更新下载。')
+    def start_app_update(self):
+        update = getattr(self, 'available_update', None)
+        if update is None or self.app_update_downloading or self.app_update_installing:
+            return
+        self.app_update_downloading = True
+        self.app_update_error = False
+        self.app_update_percent = 0
+        self.app_update_message_text = '正在连接更新服务器…'
+        self.app_update_generation += 1
+        token = self.app_update_generation
+        self._refresh_app_update_dialog()
+        self.status.set(f'正在下载程序更新 v{update.version}……')
+        self.version_label.configure(text=f'正在下载更新 v{update.version}…', foreground=ACCENT)
+
+        last = {'time': 0.0, 'percent': -1}
+
+        def report(done, total):
+            percent = min(100, max(0, int(done * 100 / total))) if total else 0
+            now = time.monotonic()
+            if percent == last['percent'] or (percent != 100 and now - last['time'] < 0.08):
+                return
+            last.update(time=now, percent=percent)
+            self.events.put(('app_update_progress', token, (done, total)))
+
+        def work():
+            try:
+                path = download_update_package(update, HOME / 'updates', progress=report)
+            except Exception as exc:
+                self.events.put(('app_update_failed', token, str(exc)))
+                return
+            self.events.put(('app_update_ready', token, str(path)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def handle_app_update_event(self, kind, data):
+        update = getattr(self, 'available_update', None)
+        if update is None or getattr(self, 'closed', False):
+            return
+        if kind == 'app_update_progress':
+            done, total = data
+            self.app_update_percent = min(100, max(0, int(done * 100 / total))) if total else 0
+            self.app_update_message_text = (
+                f'正在下载更新包… {done / 1048576:.1f} MB / {total / 1048576:.1f} MB'
+                f'（{self.app_update_percent}%）')
+            self.status.set(f'正在下载程序更新 v{update.version} · {self.app_update_percent}%')
+            self.version_label.configure(
+                text=f'正在下载更新 v{update.version} · {self.app_update_percent}%', foreground=ACCENT)
+            self._refresh_app_update_dialog()
+            return
+        if kind == 'app_update_failed':
+            self.app_update_downloading = False
+            self.app_update_installing = False
+            self.app_update_error = True
+            self.app_update_message_text = f'更新失败：{data}'
+            self._refresh_app_update_dialog()
+            self.status.set('程序更新失败：' + data)
+            self.version_label.configure(text=f'发现新版本 v{update.version} · 重试', foreground=ACCENT)
+            parent = self.app_update_window if self._app_update_window_alive() else self.root
             messagebox.showwarning(
-                '无法打开下载', f'未能调用默认浏览器。\n\n请手动打开以下地址下载：\n{link.url}',
-                parent=self.app_update_window if self.app_update_window is not None else self.root)
+                '程序更新失败',
+                f'{data}\n\n当前版本未受影响，可检查网络后点击“重试更新”。',
+                parent=parent)
+            return
+        if kind != 'app_update_ready':
+            return
+        self.app_update_percent = 100
+        self.app_update_message_text = '下载及校验完成，正在启动安装程序…'
+        self._refresh_app_update_dialog()
+        try:
+            self.save()
+            launch_update_installer(data)
+        except Exception as exc:
+            self.handle_app_update_event('app_update_failed', f'无法启动安装程序：{exc}')
+            return
+        self.app_update_downloading = False
+        self.app_update_installing = True
+        self.app_update_message_text = '安装程序已启动，程序将退出并自动重启到新版本。'
+        self._refresh_app_update_dialog()
+        self.status.set(f'正在安装 v{update.version}，完成后会自动重启……')
+        self.version_label.configure(text=f'正在安装 v{update.version}…', foreground=ACCENT)
+        self.root.after(350, self.close)
 
     def show_update_report(self):
         if self.update_report_window is not None and self.update_report_window.winfo_exists():
@@ -1517,6 +1626,8 @@ class App:
                 elif kind == 'app_update':
                     result, manual = data
                     self.finish_app_update(result, manual)
+                elif kind in ('app_update_progress', 'app_update_ready', 'app_update_failed') and token == self.app_update_generation:
+                    self.handle_app_update_event(kind, data)
                 elif kind in ('data_current', 'data_updated', 'data_error'):
                     self.finish_data_update(kind, data)
                 elif kind in ('follow_map', 'follow_status', 'follow_end', 'follow_joined') and token == self.follower.generation:

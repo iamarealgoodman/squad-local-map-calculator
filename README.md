@@ -99,4 +99,4 @@ Windows 上双击 `start.cmd`。需要 Python 3.10 或更高版本；当前电�
 .\packaging\build_installer.ps1
 ```
 
-成品位于 `dist\SquadMapCalculator-Setup-1.3.2.exe`。`build_installer.ps1` 会自动查找本机安装的 `ISCC.exe`，也可以通过 `ISCC` 环境变量指定 Inno Setup 编译器位置。
+成品位于 `dist\SquadMapCalculator-Setup-1.3.3.exe`。`build_installer.ps1` 会自动查找本机安装的 `ISCC.exe`，也可以通过 `ISCC` 环境变量指定 Inno Setup 编译器位置。

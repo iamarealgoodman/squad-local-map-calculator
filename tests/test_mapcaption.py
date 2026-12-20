@@ -82,7 +82,7 @@ class CaptionTests(unittest.TestCase):
         self.app.fit_region.assert_called_once()
         self.assertEqual(self.app.plan.mortar,(75,120))
 
-    def test_selected_map_and_points_survive_switch_and_restart(self):
+    def test_selected_map_points_are_cleared_when_switching_maps(self):
         app = self.app
         with TemporaryDirectory() as directory, patch('ui.HOME',Path(directory)):
             App.load_url(app)
@@ -96,5 +96,5 @@ class CaptionTests(unittest.TestCase):
             self.assertTrue(app.map_selected)
             app.plan = App.load_plan(app)
             app.switch_map('tallil')
-            self.assertEqual(app.plan.mortar,(75,120))
-            self.assertEqual(app.plan.active()['position'],(300,400))
+            self.assertIsNone(app.plan.mortar)
+            self.assertEqual(app.plan.targets, [])

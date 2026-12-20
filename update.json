@@ -1,14 +1,13 @@
 {
-  "version": "1.3.2",
-  "title": "切换到独立地图数据仓库",
+  "version": "1.3.3",
+  "title": "切换地图时清空旧标点",
   "notes": [
-    "地图数据改为从自有 GitHub 数据仓库加载，GitHub 不可用时切换到 Gitee。",
-    "地图、高度和网格配置独立缓存，启动时使用本地数据，点击更新数据时才检查新版本。",
-    "自建地图使用正确底图，Mutaha 不再套用旧中文社区底图偏移。",
-    "Oskil River 使用独立的高程数据，其余地图使用已整理的 SquadCalc 和 SquadHeight 数据。"
+    "切换地图或识别到新地图时清空旧地图的炮位和所有目标，避免旧标点出现在新地图上。",
+    "地图数据从自有 GitHub 数据仓库加载，GitHub 不可用时切换到 Gitee。",
+    "地图、高度和网格配置独立缓存，启动时使用本地数据，点击更新数据时才检查新版本。"
   ],
   "downloads": {
-    "gitee": "https://gitee.com/geng_shen_admin/squad-local-map-calculator/releases/download/v1.3.2/SquadMapCalculator-Setup-1.3.2.exe",
-    "github": "https://github.com/iamarealgoodman/squad-local-map-calculator/releases/download/v1.3.2/SquadMapCalculator-Setup-1.3.2.exe"
+    "gitee": "https://gitee.com/geng_shen_admin/squad-local-map-calculator/releases/download/v1.3.3/SquadMapCalculator-Setup-1.3.3.exe",
+    "github": "https://github.com/iamarealgoodman/squad-local-map-calculator/releases/download/v1.3.3/SquadMapCalculator-Setup-1.3.3.exe"
   }
 }

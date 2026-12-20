@@ -1606,8 +1606,11 @@ class App:
             return False
         self.end_drag()
         self.cancel_pan_render()
-        self.other_plans[old] = self.plan.export()
-        self.plan = TargetPlan.restore(self.other_plans.pop(slug, {}))
+        # A map switch starts a fresh fire plan.  Coordinates from another map
+        # must never remain visible on the new reference image.
+        self.plan.clear()
+        self.other_plans.pop(old, None)
+        self.other_plans.pop(slug, None)
         self.url = change_map_url(self.url, slug)
         self.map_choice.set(next(label for label, key in self.map_options.items() if key == slug))
         self.mode.set('t' if self.plan.mortar else 'm')

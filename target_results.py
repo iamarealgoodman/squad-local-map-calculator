@@ -15,13 +15,16 @@ class TargetResultsPanel(ttk.Frame):
         self.rows = {}
         self.targets = {}
         self.solutions = {}
+        self.labels = {}
+        self.overlay_active = False
+        self.overlay_locked = False
         self.active_id = None
         self.hover_id = None
         self.hover_job = None
         self.tooltip = None
         self.copied_id = None
         self.copy_job = None
-        self.columns = (32, 54, 64, 58, 60)
+        self.columns = (68, 48, 58, 50, 52)
 
         heading = ttk.Frame(self, style='Panel.TFrame')
         heading.pack(fill='x', pady=(0, 8))
@@ -47,7 +50,7 @@ class TargetResultsPanel(ttk.Frame):
         header = tk.Frame(self.body, background=PANEL)
         header.pack(fill='x', pady=(0, 4))
         self.header_labels = []
-        for column, title in enumerate(('目标', '方位', '仰角', '距离', '')):
+        for column, title in enumerate(('网格', '方位', '仰角', '距离', '')):
             header.grid_columnconfigure(column, minsize=self.columns[column], weight=int(column == 2))
             label = tk.Label(header, text=title, background=PANEL, foreground=MUTED, font=(FONT, 9), anchor='center')
             label.grid(row=0, column=column, sticky='ew', pady=3)
@@ -71,8 +74,24 @@ class TargetResultsPanel(ttk.Frame):
         self.delete_button.pack(side='right')
 
     def set_overlay_state(self, active):
-        self.overlay_button.configure(text='关闭置顶显示' if active else '置顶显示',
-                                      style='Primary.TButton' if active else 'TButton')
+        self.overlay_active = bool(active)
+        if not self.overlay_active:
+            self.overlay_locked = False
+        self.refresh_overlay_button()
+
+    def set_overlay_locked(self, locked):
+        self.overlay_locked = bool(locked and self.overlay_active)
+        self.refresh_overlay_button()
+
+    def refresh_overlay_button(self):
+        if not self.overlay_active:
+            text = '置顶显示'
+        elif self.overlay_locked:
+            text = '解锁悬浮窗'
+        else:
+            text = '关闭置顶显示'
+        self.overlay_button.configure(
+            text=text, style='Primary.TButton' if self.overlay_active else 'TButton')
 
     def scroll(self, event):
         self.canvas.yview_scroll(-1 if event.delta > 0 else 1, 'units')
@@ -112,9 +131,10 @@ class TargetResultsPanel(ttk.Frame):
             widget.configure(cursor='hand2')
         self.rows[identifier] = (frame, labels, button)
 
-    def update_results(self, plan, solutions, unit, terrain_range):
+    def update_results(self, plan, solutions, unit, terrain_range, labels=None):
         self.targets = {target['id']: target for target in plan.targets}
         self.solutions = solutions
+        self.labels = dict(labels or {})
         self.active_id = plan.active_id
         self.count.configure(text=f'{len(self.targets)} 个目标')
         self.header_labels[2].configure(text='密位' if unit == 'mil' else '仰角')
@@ -142,7 +162,7 @@ class TargetResultsPanel(ttk.Frame):
             frame, labels, button = self.rows[identifier]
             solution = solutions.get(identifier) or {}
             valid = 'angle' in solution and 'error' not in solution
-            text = (f'T{identifier}',
+            text = (self.labels.get(identifier, '—'),
                     f'{solution["bearing"]:.1f}°' if 'bearing' in solution else '—',
                     solution['angle'].replace(' 密位', '') if valid else '—',
                     f'{solution["distance"]:.0f}m' if 'distance' in solution else '—')
@@ -165,7 +185,8 @@ class TargetResultsPanel(ttk.Frame):
             self.after_cancel(self.copy_job)
         self.clear_copied()
         self.copied_id = identifier
-        self.feedback.configure(text=f'T{identifier} 已复制到剪贴板', foreground=ACCENT)
+        self.feedback.configure(text=f'{self.labels.get(identifier, "—")} 已复制到剪贴板',
+                                foreground=ACCENT)
         if identifier in self.rows:
             self.rows[identifier][2].configure(text='已复制')
         self.copy_job = self.after(2200, self.clear_copied)
@@ -227,7 +248,8 @@ class TargetResultsPanel(ttk.Frame):
         frame = tk.Frame(tooltip, background=PANEL, highlightthickness=1, highlightbackground=BORDER,
                          padx=12, pady=9)
         frame.pack(fill='both', expand=True)
-        tk.Label(frame, text=f'T{identifier}  详细解算', background=PANEL, foreground=ACCENT,
+        tk.Label(frame, text=f'{self.labels.get(identifier, "—")}  详细解算',
+                 background=PANEL, foreground=ACCENT,
                  font=(FONT, 10, 'bold'), anchor='w').pack(fill='x', pady=(0, 5))
         tk.Label(frame, text='\n'.join(lines), background=PANEL, foreground=TEXT,
                  font=(FONT, 9), justify='left', anchor='w').pack(fill='x')

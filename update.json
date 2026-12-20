@@ -1,15 +1,17 @@
 {
-  "version": "1.3.4",
-  "title": "内置离线文字识别与应用内更新",
+  "version": "1.3.7",
+  "title": "单键自动标点与悬浮窗锁定",
   "notes": [
-    "内置离线中英文 OCR 模型，截图识别地图名不再依赖 Windows 语言包，可读出完整地图名和模式版本。",
-    "程序更新改为应用内完成：显示下载进度，校验安装包大小与 SHA-256，随后静默安装并自动重启。",
-    "更新下载继续优先使用 Gitee，失败时自动回退 GitHub，不覆盖已保存的点位和配置。"
+    "标点快捷键合并为一个并保留自定义：定位后在鼠标处自动落点，没有炮位时先设炮位，之后连续添加目标。",
+    "右键目标可转换为炮位，替换已有炮位前会确认；右键炮位也可转换为目标。",
+    "目标改用地图网格编号显示，同一网格内增加本地后缀，不再显示全局递增编号。",
+    "置顶悬浮窗标题由“迫击炮解算”改为通用的“目标解算”。",
+    "悬浮窗新增锁定：锁定后启用鼠标穿透并禁止激活，不会拦截游戏操作；需回到主程序的“目标结果”栏解锁，状态会保存。"
   ],
   "downloads": {
-    "gitee": "https://gitee.com/geng_shen_admin/squad-local-map-calculator/releases/download/v1.3.4/SquadMapCalculator-Setup-1.3.4.exe",
-    "github": "https://github.com/iamarealgoodman/squad-local-map-calculator/releases/download/v1.3.4/SquadMapCalculator-Setup-1.3.4.exe"
+    "gitee": "https://gitee.com/geng_shen_admin/squad-local-map-calculator/releases/download/v1.3.7/SquadMapCalculator-Setup-1.3.7.exe",
+    "github": "https://github.com/iamarealgoodman/squad-local-map-calculator/releases/download/v1.3.7/SquadMapCalculator-Setup-1.3.7.exe"
   },
-  "sha256": "7e549e286cd9b8d31adfc64f77318c8d9267acd8305812844fe92ffd944666eb",
-  "size": 88461365
+  "sha256": "e5703fe9bc5f424b44422d61a33d7ed84f3243cf9bc6440cb41210f35f41b23a",
+  "size": 88459192
 }

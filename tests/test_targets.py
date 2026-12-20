@@ -185,7 +185,7 @@ class MultiTargetTests(unittest.TestCase):
         for target in app.plan.targets:
             solution=app.solutions[target['id']]
             target_x,target_y=app.screen_position(target['position'])
-            number_label=labels[f'T{target["id"]}']
+            number_label=labels[app.target_label(target['id'])]
             self.assertEqual(number_label.kwargs['anchor'],'s')
             self.assertEqual(number_label.kwargs['fill'],app.appearance['target'])
             self.assertEqual(number_label.args[0],target_x)
@@ -205,6 +205,74 @@ class MultiTargetTests(unittest.TestCase):
         self.assertTrue(any(c.kwargs.get('dash')==(4,4) and c.kwargs.get('outline')==app.appearance['minimum_range']
                             for c in app.canvas.create_oval.call_args_list))
         self.assertTrue(any(c.kwargs.get('outline')==app.appearance['mortar'] for c in app.canvas.create_oval.call_args_list))
+
+    def test_target_can_be_converted_to_mortar_without_a_previous_mortar(self):
+        app=make_app()
+        app.root=Mock()
+        app.add_target((1400,1000))
+        label=app.target_label(1)
+        self.assertEqual(label,'E4-6-7')
+        with patch('ui.messagebox.askyesno') as ask:
+            self.assertTrue(app.convert_target_to_mortar(1))
+        ask.assert_not_called()
+        self.assertEqual(app.plan.mortar,(1400,1000))
+        self.assertEqual(app.plan.targets,[])
+        self.assertEqual(app.mode.get(),'t')
+        self.assertIn(f'目标 {label} 设为炮位',app.status.get())
+
+    def test_converting_target_to_mortar_confirms_before_replacing_existing_mortar(self):
+        app=make_app()
+        app.root=Mock()
+        app.set_mortar((1000,1000))
+        app.add_target((1400,1000))
+        label=app.target_label(1)
+        with patch('ui.messagebox.askyesno',return_value=False) as ask:
+            self.assertFalse(app.convert_target_to_mortar(1))
+        self.assertIn(label,ask.call_args.args[1])
+        self.assertIn('清除当前炮位',ask.call_args.args[1])
+        self.assertEqual(app.plan.mortar,(1000,1000))
+        self.assertEqual(len(app.plan.targets),1)
+        self.assertIn('已取消',app.status.get())
+        with patch('ui.messagebox.askyesno',return_value=True):
+            self.assertTrue(app.convert_target_to_mortar(1))
+        self.assertEqual(app.plan.mortar,(1400,1000))
+        self.assertEqual(app.plan.targets,[])
+        self.assertEqual(app.mode.get(),'t')
+        self.assertIn('原炮位已清除',app.status.get())
+
+    def test_mortar_can_be_converted_to_target_and_sequence_restarts(self):
+        app=make_app()
+        app.root=Mock()
+        app.set_mortar((1400,1000))
+        app.add_target((1000,1500))
+        identifier=app.mortar_to_target()
+        self.assertEqual(identifier,2)
+        self.assertIsNone(app.plan.mortar)
+        self.assertEqual([t['position'] for t in app.plan.targets],[(1000,1500),(1400,1000)])
+        self.assertEqual(app.mode.get(),'m')
+        self.assertIn('E4-6-7',app.status.get())
+
+    def test_right_click_marker_menu_offers_role_conversion(self):
+        app=make_app()
+        app.root=Mock()
+        app.set_mortar((1000,1000))
+        app.add_target((1400,1000))
+        x,y=app.screen_position((1400,1000))
+        menu=Mock()
+        with patch('ui.tk.Menu',return_value=menu):
+            app.popup_map_menu(SimpleNamespace(x=x,y=y,x_root=700,y_root=500),(1400,1000))
+        labels=[call.kwargs['label'] for call in menu.add_command.call_args_list]
+        self.assertEqual(labels,[
+            '将 E4-6-7 设为炮位（清除原炮位）',
+            '选中 E4-6-7',
+            '删除 E4-6-7',
+        ])
+        mx,my=app.screen_position((1000,1000))
+        menu.reset_mock()
+        with patch('ui.tk.Menu',return_value=menu):
+            app.popup_map_menu(SimpleNamespace(x=mx,y=my,x_root=700,y_root=500),(1000,1000))
+        labels=[call.kwargs['label'] for call in menu.add_command.call_args_list]
+        self.assertEqual(labels,['将炮位转为目标'])
 
     def test_appearance_loads_custom_colors_and_uses_defaults_for_invalid_values(self):
         with TemporaryDirectory() as directory, patch('ui.HOME',Path(directory)):

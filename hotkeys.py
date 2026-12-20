@@ -13,7 +13,6 @@ MOD_NOREPEAT = 0x4000
 ALL_MODIFIERS = MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN
 
 PRIMARY_ID = 0x5343
-BACKUP_ID = 0x5344
 
 KEY_LABELS = {}
 KEY_CODES = {}
@@ -71,7 +70,6 @@ _MODIFIER_KEYSYMS = {
 }
 
 DEFAULT_HOTKEY = {'modifiers': 0, 'key': 0x77, 'label': 'F8'}
-BACKUP_HOTKEY = {'modifiers': MOD_CONTROL | MOD_SHIFT, 'key': 0x77, 'label': 'Ctrl+Shift+F8'}
 
 
 def format_hotkey(modifiers, key):
@@ -100,12 +98,9 @@ def normalize_hotkey(value):
 
 
 def bindings_for(hotkey):
-    primary = normalize_hotkey(hotkey) or DEFAULT_HOTKEY
-    bindings = [(PRIMARY_ID, MOD_NOREPEAT | primary['modifiers'], primary['key'], primary['label'])]
-    if (primary['modifiers'], primary['key']) != (BACKUP_HOTKEY['modifiers'], BACKUP_HOTKEY['key']):
-        bindings.append((BACKUP_ID, MOD_NOREPEAT | BACKUP_HOTKEY['modifiers'],
-                         BACKUP_HOTKEY['key'], BACKUP_HOTKEY['label']))
-    return bindings
+    """Return the single marker binding; it locates and then attempts to mark."""
+    marker = normalize_hotkey(hotkey) or DEFAULT_HOTKEY
+    return [(PRIMARY_ID, MOD_NOREPEAT | marker['modifiers'], marker['key'], marker['label'])]
 
 
 def _async_modifiers():
@@ -154,9 +149,10 @@ def hotkey_from_event(event):
 
 
 class HotkeyListener:
-    def __init__(self, on_capture, on_status, bindings=None):
+    def __init__(self, on_capture, on_status, bindings=None, on_action=None):
         self.on_capture = on_capture
         self.on_status = on_status
+        self.on_action = on_action
         self.bindings = bindings if bindings is not None else bindings_for(DEFAULT_HOTKEY)
         self.thread_id = None
         self.ready = threading.Event()
@@ -201,7 +197,11 @@ class HotkeyListener:
                 if result == -1:
                     raise ctypes.WinError(ctypes.get_last_error())
                 if msg.message == 0x312 and any(msg.wParam == i for i, _ in self.registered):
-                    self.on_capture()
+                    if self.on_action is not None:
+                        action = {PRIMARY_ID: 'mark'}.get(msg.wParam, 'locate')
+                        self.on_action(action)
+                    else:
+                        self.on_capture()
         except Exception as exc:
             self.on_status(f'全局快捷键异常：{exc}；请使用重新截图按钮。')
         finally:

@@ -10,7 +10,7 @@ from unittest.mock import Mock
 from types import SimpleNamespace
 
 from app import App
-from hotkeys import HotkeyListener
+from hotkeys import HotkeyListener, PRIMARY_ID
 from targets import TargetPlan
 
 
@@ -106,6 +106,26 @@ class HotkeyTests(unittest.TestCase):
         # The key must be available for another instance after shutdown.
         self.assertTrue(ctypes.windll.user32.RegisterHotKey(None, 0x5398, 0x4007, 0x87))
         ctypes.windll.user32.UnregisterHotKey(None, 0x5398)
+
+    def test_hotkey_callback_dispatches_the_single_mark_action(self):
+        root = tk.Tk()
+        root.withdraw()
+        actions = queue.Queue()
+        status = queue.Queue()
+        listener = HotkeyListener(lambda: actions.put('legacy'), status.put, bindings=[
+            (PRIMARY_ID, 0x4007, 0x87, 'Test mark'),
+        ], on_action=actions.put)
+        try:
+            listener.start()
+            self.assertTrue(listener.ready.wait(2))
+            self.assertEqual(listener.registered, [(PRIMARY_ID, 'Test mark')])
+            self.assertTrue(ctypes.windll.user32.PostThreadMessageW(
+                listener.thread_id, 0x312, PRIMARY_ID, 0))
+            self.assertEqual(actions.get(timeout=2), 'mark')
+        finally:
+            listener.stop()
+            self.assertTrue(listener.stopped.wait(2))
+            root.destroy()
 
 
 if __name__ == '__main__':

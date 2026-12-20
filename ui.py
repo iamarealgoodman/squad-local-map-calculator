@@ -1,4 +1,4 @@
-"""Self-contained map viewer and calculator. Screenshots only locate the view."""
+"""Self-contained map viewer and calculator with local screenshot alignment."""
 import ctypes
 from ctypes import wintypes
 from datetime import datetime
@@ -33,6 +33,7 @@ from grid_coords import (column_name, grid_levels, grid_offset, keypad_coordinat
                          keypad_digit, legacy_coordinate_shift, legacy_coordinate_width,
                          scale_bar_levels, visible_cells, visible_lines)
 from targets import TargetPlan
+from target_labels import target_labels
 from target_results import TargetResultsPanel
 from overlay import TargetOverlay
 from markers import draw_mortar, draw_target
@@ -41,6 +42,8 @@ from mapcaption import detect_caption
 from raster import RasterPyramid
 from theme import BG, PANEL, BORDER, TEXT, MUTED, ACCENT, ACTIVE, FOLLOW, MAP_BG, configure_theme, configure_titlebar
 from app_updates import check_for_update, download_update_package, launch_update_installer
+from pointer_marking import (ACTION_MARK, ACTION_MORTAR, ACTION_TARGET, MARK_ACTIONS,
+                             frame_point, pointer_map_position)
 from __version__ import __version__
 
 def app_home():
@@ -61,9 +64,10 @@ W_NAMES = {'Mortar': '81/82毫米迫击炮', 'Tech.Mortar': '皮卡迫击炮',
            'BM-21Grad': 'BM-21冰雹', 'Mk19': 'Mk19', 'BTR4-AGS': 'BTR-4 AGS'}
 
 
-def capture_monitor():
+def foreground_monitor_bounds():
+    """Return the monitor containing the foreground window in desktop pixels."""
     if sys.platform != 'win32':
-        return ImageGrab.grab()
+        return None
     class MonitorInfo(ctypes.Structure):
         _fields_ = [('cbSize', wintypes.DWORD), ('rcMonitor', wintypes.RECT),
                     ('rcWork', wintypes.RECT), ('dwFlags', wintypes.DWORD)]
@@ -75,9 +79,28 @@ def capture_monitor():
     info = MonitorInfo()
     info.cbSize = ctypes.sizeof(info)
     if not u.GetMonitorInfoW(u.MonitorFromWindow(u.GetForegroundWindow(), 2), ctypes.byref(info)):
-        raise OSError('无法获取显示器范围。')
+        return None
     r = info.rcMonitor
-    return ImageGrab.grab(bbox=(r.left, r.top, r.right, r.bottom), all_screens=True)
+    return r.left, r.top, r.right, r.bottom
+
+
+def capture_monitor(bounds=None):
+    if sys.platform != 'win32':
+        return ImageGrab.grab()
+    bounds = bounds or foreground_monitor_bounds()
+    if bounds is None:
+        raise OSError('无法获取显示器范围。')
+    return ImageGrab.grab(bbox=bounds, all_screens=True)
+
+
+def pointer_screen_position():
+    """Read the Windows cursor position when the hotkey message arrives."""
+    if sys.platform != 'win32':
+        return None
+    point = wintypes.POINT()
+    if ctypes.windll.user32.GetCursorPos(ctypes.byref(point)):
+        return int(point.x), int(point.y)
+    return None
 
 
 class App:
@@ -134,6 +157,7 @@ class App:
         self.appearance = self.load_appearance()
         self.appearance_window = None
         self.hotkey_config = self.load_hotkey_config()
+        self.pending_mark = None
         self.overlay = None
         self.overlay_state = self.load_overlay_state()
         self.sync_points()
@@ -166,8 +190,7 @@ class App:
         self.room_notice = tk.StringVar(value='房间只同步地图，点位在本地保存。')
         self.data_status = tk.StringVar(value='数据加载中')
         self.hotkey_status = tk.StringVar(value='正在注册全局快捷键……')
-        self.hotkey_hint = tk.StringVar(
-            value=f'右键选点  ·  滚轮缩放  ·  {self.hotkey_config["label"]} 截图定位')
+        self.hotkey_hint = tk.StringVar(value=self.hotkey_hint_text())
         self.result = tk.StringVar(value='选好炮位和目标，即可在本地计算')
         self.setup_ui()
         if self.overlay_state.get('enabled'):
@@ -348,26 +371,41 @@ class App:
             saved = json.loads((HOME / 'hotkey.json').read_text('utf-8'))
         except (OSError, ValueError):
             return dict(DEFAULT_HOTKEY)
+        if isinstance(saved, dict):
+            if saved.get('version') == 3:
+                saved = saved.get('marker')
+            elif saved.get('version') == 2:
+                # 1.3.5 recorded separate target and mortar keys. Keep the
+                # target key and let its first/second press sequence drive mode.
+                saved = saved.get('target')
         return normalize_hotkey(saved) or dict(DEFAULT_HOTKEY)
+
+    def hotkey_hint_text(self):
+        return f'{self.hotkey_config["label"]} 自动标点（先炮位后目标）  ·  右键设置或转换'
 
     def save_hotkey_config(self):
         try:
             write_cache(HOME / 'hotkey.json',
-                        json.dumps(self.hotkey_config, ensure_ascii=False).encode('utf-8'))
+                        json.dumps({'version': 3, 'marker': self.hotkey_config},
+                                   ensure_ascii=False).encode('utf-8'))
         except OSError as exc:
             self.status.set('快捷键保存失败：' + str(exc))
 
     def start_hotkeys(self):
+        def capture_at_pointer(action):
+            cursor = pointer_screen_position() if action == ACTION_MARK else None
+            self.events.put(('capture', 0, {'action': action, 'cursor': cursor}))
         self.hotkeys = HotkeyListener(lambda: self.events.put(('capture', 0, None)),
                                      lambda s: self.events.put(('hotkey_status', 0, s)),
-                                     bindings=bindings_for(self.hotkey_config))
+                                     bindings=bindings_for(self.hotkey_config),
+                                     on_action=capture_at_pointer)
         self.hotkeys.start()
 
     def apply_hotkey_config(self, config):
-        normalized = normalize_hotkey(config)
-        if normalized is None:
+        marker = normalize_hotkey(config)
+        if marker is None:
             return False
-        if normalized == self.hotkey_config:
+        if marker == self.hotkey_config:
             return True
         old = getattr(self, 'hotkeys', None)
         if old is not None:
@@ -375,18 +413,18 @@ class App:
             thread = getattr(old, 'thread', None)
             if thread is not None and thread.is_alive():
                 thread.join(timeout=2)
-        self.hotkey_config = normalized
+        self.hotkey_config = marker
         self.save_hotkey_config()
         if getattr(self, 'hotkey_hint', None) is not None:
-            self.hotkey_hint.set(f'右键选点  ·  滚轮缩放  ·  {normalized["label"]} 截图定位')
+            self.hotkey_hint.set(self.hotkey_hint_text())
         self.hotkey_status.set('正在重新注册全局快捷键……')
         self.start_hotkeys()
-        self.status.set(f'截图快捷键已改为 {normalized["label"]}。')
+        self.status.set('快捷标点快捷键已更新。')
         return True
 
     @staticmethod
     def load_overlay_state():
-        state = {'enabled': False, 'x': None, 'y': None}
+        state = {'enabled': False, 'x': None, 'y': None, 'locked': False}
         try:
             saved = json.loads((HOME / 'overlay.json').read_text('utf-8'))
         except (OSError, ValueError):
@@ -397,6 +435,7 @@ class App:
                 value = saved.get(key)
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
                     state[key] = int(value)
+            state['locked'] = state['enabled'] and saved.get('locked') is True
         return state
 
     def save_overlay_state(self):
@@ -413,12 +452,16 @@ class App:
             return
         state = self.overlay_state
         position = (state.get('x'), state.get('y')) if state.get('x') is not None and state.get('y') is not None else None
-        self.overlay = TargetOverlay(self.root, self.close_overlay, self.overlay_moved, position)
+        locked = bool(state.get('locked'))
+        self.overlay = TargetOverlay(self.root, self.close_overlay, self.overlay_moved, position,
+                                     on_lock=self.overlay_lock_changed, locked=locked)
         weapon = self.weapon_options.get(self.weapon_choice.get())
-        self.overlay.update_results(self.plan, self.solutions, weapon.get('unit') if weapon else None)
+        self.overlay.update_results(self.plan, self.solutions, weapon.get('unit') if weapon else None,
+                                    self.target_label_map())
         state['enabled'] = True
         if getattr(self, 'target_results', None) is not None:
             self.target_results.set_overlay_state(True)
+            self.target_results.set_overlay_locked(locked)
         self.save_overlay_state()
 
     def close_overlay(self):
@@ -427,15 +470,36 @@ class App:
         if overlay is not None:
             overlay.destroy()
         self.overlay_state['enabled'] = False
+        self.overlay_state['locked'] = False
         if getattr(self, 'target_results', None) is not None:
             self.target_results.set_overlay_state(False)
         self.save_overlay_state()
 
     def toggle_overlay(self):
         if getattr(self, 'overlay', None) is not None:
-            self.close_overlay()
+            if self.overlay_state.get('locked'):
+                self.set_overlay_locked(False)
+            else:
+                self.close_overlay()
         else:
             self.show_overlay()
+
+    def overlay_lock_changed(self, locked):
+        """Synchronize a lock clicked on the overlay with the main window."""
+        locked = bool(locked)
+        self.overlay_state['locked'] = locked
+        if getattr(self, 'target_results', None) is not None:
+            self.target_results.set_overlay_locked(locked)
+        self.save_overlay_state()
+        self.status.set('悬浮窗已锁定为鼠标穿透，请回到主程序解锁。' if locked
+                        else '悬浮窗已解锁，可拖动或关闭。')
+
+    def set_overlay_locked(self, locked):
+        locked = bool(locked)
+        overlay = getattr(self, 'overlay', None)
+        if overlay is not None:
+            overlay.set_locked(locked)
+        self.overlay_lock_changed(locked)
 
     def overlay_moved(self, x, y):
         self.overlay_state.update(x=int(x), y=int(y))
@@ -506,27 +570,23 @@ class App:
                 row=row, column=3, padx=(10, 0), pady=3)
             swatches[key] = (swatch, value)
         tk.Frame(panel, background=BORDER, height=1).pack(fill='x', pady=(4, 12))
-        ttk.Label(panel, text='截图快捷键', font=('Microsoft YaHei UI', 11, 'bold')).pack(anchor='w')
-        hotkey_row = ttk.Frame(panel)
-        hotkey_row.pack(fill='x', pady=(8, 4))
-        hotkey_text = tk.StringVar(value=pending_hotkey[0]['label'])
-        entry = ttk.Entry(hotkey_row, textvariable=hotkey_text, width=24, state='readonly', justify='center')
-        entry.pack(side='left')
-        record_button = ttk.Button(hotkey_row, text='录制新快捷键')
-        record_button.pack(side='left', padx=(8, 0))
-        reset_hotkey_button = ttk.Button(hotkey_row, text='恢复 F8')
-        reset_hotkey_button.pack(side='left', padx=(6, 0))
-        help_text = '点击“录制新快捷键”后按下组合键，Esc 取消。非功能键需搭配 Ctrl、Shift、Alt 或 Win；备用 Ctrl+Shift+F8 保留。'
-        hotkey_help = ttk.Label(panel, text=help_text, style='Muted.TLabel', wraplength=430)
-        hotkey_help.pack(anchor='w', pady=(0, 12))
+        ttk.Label(panel, text='快捷标点', font=('Microsoft YaHei UI', 11, 'bold')).pack(anchor='w')
+        help_text = ('在游戏中把鼠标移到地图位置后按键，程序会定位并尝试落点：'
+                     '没有炮位时先设炮位，之后每次添加目标。用右键菜单可手动设置或转换标记。'
+                     '非功能键需搭配 Ctrl、Shift、Alt 或 Win；F12 是游戏截图键。')
 
         def cancel_record():
             if not recording[0]:
                 return
             recording[0] = False
+            refresh_recording()
+
+        def refresh_recording():
             try:
-                record_button.configure(text='录制新快捷键')
-                hotkey_help.configure(text=help_text)
+                record_button.configure(text='等待按键…' if recording[0] else '录制新快捷键')
+                hotkey_help.configure(
+                    text='正在录制快捷标点：请按新的按键或组合键，Esc 取消。'
+                    if recording[0] else help_text)
             except tk.TclError:
                 pass
 
@@ -537,15 +597,15 @@ class App:
             if self.appearance_window is not window or not window.winfo_exists():
                 return
             recording[0] = True
-            record_button.configure(text='等待按键…')
-            hotkey_help.configure(text='请按下新的组合键；按 Esc 取消。')
+            refresh_recording()
             entry.focus_set()
 
         def reset_hotkey():
             cancel_record()
-            pending_hotkey[0] = dict(DEFAULT_HOTKEY)
-            hotkey_text.set(pending_hotkey[0]['label'])
-            hotkey_help.configure(text='已恢复默认 F8。点击保存后生效。')
+            default = dict(DEFAULT_HOTKEY)
+            pending_hotkey[0] = default
+            hotkey_text.set(default['label'])
+            hotkey_help.configure(text=f'已恢复默认 {default["label"]}。点击保存后生效。')
 
         def on_key(event):
             if not recording[0]:
@@ -563,14 +623,24 @@ class App:
             pending_hotkey[0] = captured
             hotkey_text.set(captured['label'])
             recording[0] = False
-            record_button.configure(text='录制新快捷键')
-            hotkey_help.configure(text=f'已记录：{captured["label"]}。点击保存后生效。')
+            refresh_recording()
+            hotkey_help.configure(text=f'快捷标点已记录为 {captured["label"]}。点击保存后生效。')
             return 'break'
 
-        record_button.configure(command=start_record)
-        reset_hotkey_button.configure(command=reset_hotkey)
+        row = ttk.Frame(panel)
+        row.pack(fill='x', pady=(8, 3))
+        ttk.Label(row, text='地图标点', width=12).pack(side='left')
+        hotkey_text = tk.StringVar(value=pending_hotkey[0]['label'])
+        entry = ttk.Entry(row, textvariable=hotkey_text, width=22, state='readonly', justify='center')
+        entry.pack(side='left')
+        record_button = ttk.Button(row, text='录制新快捷键', command=start_record)
+        record_button.pack(side='left', padx=(8, 0))
+        reset_button = ttk.Button(row, text='恢复 F8', command=reset_hotkey)
+        reset_button.pack(side='left', padx=(6, 0))
         entry.bind('<KeyPress>', on_key)
         entry.bind('<FocusOut>', lambda event: cancel_record())
+        hotkey_help = ttk.Label(panel, text=help_text, style='Muted.TLabel', wraplength=500)
+        hotkey_help.pack(anchor='w', pady=(6, 12))
         footer = ttk.Frame(panel)
         footer.pack(fill='x')
         ttk.Button(footer, text='恢复默认颜色', command=reset).pack(side='left')
@@ -1609,7 +1679,9 @@ class App:
             while True:
                 kind, token, data = self.events.get_nowait()
                 if kind == 'capture':
-                    self.capture(hotkey=True)
+                    request = data if isinstance(data, dict) else {}
+                    self.capture(hotkey=True, action=request.get('action'),
+                                 cursor=request.get('cursor'))
                 elif kind == 'hotkey_status':
                     self.hotkey_status.set(data)
                 elif kind == 'catalog':
@@ -1659,14 +1731,19 @@ class App:
                     else:
                         self.apply_map(data)
                         self.fit_map()
-                        self.status.set('原图已加载，可直接选点。滚轮缩放、按住拖动；F8 可辅助定位。' + self.height.description)
+                        self.status.set(
+                            f'原图已加载，可直接选点。{self.hotkey_config["label"]} '
+                            '会定位并在鼠标处自动标点：先炮位，后目标。' + self.height.description)
                 elif kind == 'caption' and token == self.generation:
                     self.check_caption(token, *data)
                 elif kind in ('match', 'error') and token == self.generation:
                     self.busy = False
                     if kind == 'error':
+                        self.pending_mark = None
                         self.status.set('识别未完成：' + data + '；可继续手动使用原图。')
                     else:
+                        pending_mark = getattr(self, 'pending_mark', None)
+                        self.pending_mark = None
                         bundle, registration, bounds, region, hint = data
                         slug = bundle[0]['slug']
                         self.map_generation += 1
@@ -1681,9 +1758,10 @@ class App:
                         label = self.meta.get('cn') or self.meta['name']
                         if hint and hint.slug == slug:
                             version = ' ' + hint.version if hint.version else ''
-                            self.status.set(f'识别到{label}{version}，地形已核对，已定位到截图范围。')
+                            message = f'识别到{label}{version}，地形已核对，已定位到截图范围。'
                         else:
-                            self.status.set(f'已用当前地图「{label}」匹配地形并定位到截图范围。')
+                            message = f'已用当前地图「{label}」匹配地形并定位到截图范围。'
+                        self.finish_pointer_mark(pending_mark, message)
         except queue.Empty:
             pass
         self.root.after(60, self.poll)
@@ -1818,7 +1896,8 @@ class App:
             self.solutions[target['id']] = entry
         active = self.solutions.get(self.plan.active_id)
         if active:
-            text = (f'T{self.plan.active_id}　方向 {active["bearing"]:.1f}°　'
+            label = self.target_label(self.plan.active_id)
+            text = (f'{label}　方向 {active["bearing"]:.1f}°　'
                     f'距离 {active["distance"]:.1f} 米　')
             if 'error' in active:
                 text += active['error']
@@ -1832,12 +1911,13 @@ class App:
 
     def update_target_results(self, weapon):
         unit = weapon.get('unit') if weapon else None
+        labels = self.target_label_map()
         panel = getattr(self, 'target_results', None)
         if panel is not None:
-            panel.update_results(self.plan, self.solutions, unit, self.terrain_range)
+            panel.update_results(self.plan, self.solutions, unit, self.terrain_range, labels)
         overlay = getattr(self, 'overlay', None)
         if overlay is not None:
-            overlay.update_results(self.plan, self.solutions, unit)
+            overlay.update_results(self.plan, self.solutions, unit, labels)
 
     @staticmethod
     def angle_text(result, weapon):
@@ -1863,8 +1943,19 @@ class App:
         self.refresh_plan()
 
     def add_target(self, position):
-        self.plan.add(position)
+        identifier = self.plan.add(position)
         self.refresh_plan()
+        return identifier
+
+    def target_label_map(self):
+        return target_labels(self.plan.targets, getattr(self, 'meta', None))
+
+    def target_label(self, identifier):
+        return self.target_label_map().get(identifier, '—')
+
+    def selected_mark_action(self):
+        """Return the role of the next pointer mark from the current mode."""
+        return ACTION_MORTAR if self.mode.get() == 'm' else ACTION_TARGET
 
     def select_target(self, identifier):
         if any(t['id'] == identifier for t in self.plan.targets):
@@ -1885,6 +1976,43 @@ class App:
         if self.plan.active_id is not None:
             self.delete_target(self.plan.active_id)
 
+    def mortar_to_target(self):
+        """Convert the current mortar marker into a target and restart the sequence."""
+        if self.plan.mortar is None:
+            return None
+        position = self.plan.mortar
+        self.plan.mortar = None
+        identifier = self.plan.add(position)
+        self.mode.set('m')
+        self.refresh_plan()
+        label = self.target_label(identifier)
+        self.status.set(f'已将炮位转换为目标 {label}，下一处标点会先设置炮位。')
+        return identifier
+
+    def convert_target_to_mortar(self, identifier):
+        """Convert an existing target into the mortar, confirming replacement."""
+        target = next((item for item in self.plan.targets if item['id'] == identifier), None)
+        if target is None:
+            return False
+        label = self.target_label(identifier)
+        replacing = self.plan.mortar is not None
+        if replacing and not messagebox.askyesno(
+                '清除上一个炮位？',
+                f'将目标 {label} 设为炮位会清除当前炮位，是否继续？',
+                parent=self.root, default=messagebox.NO):
+            self.status.set('已取消转换，炮位和目标保持不变。')
+            return False
+        position = target['position']
+        self.plan.remove(identifier)
+        self.plan.mortar = position
+        self.mode.set('t')
+        self.refresh_plan()
+        if replacing:
+            self.status.set(f'已将目标 {label} 设为新炮位，原炮位已清除，射程已重新计算。')
+        else:
+            self.status.set(f'已将目标 {label} 设为炮位，射程已重新计算。')
+        return True
+
     def update_coords(self):
         labels = [f'{p[0]:.1f}, {p[1]:.1f}' if p else '未选择' for p in self.points.values()]
         self.coords.set(f'炮位 {labels[0]}　|　当前目标 {labels[1]}　|　共 {len(self.plan.targets)} 个目标')
@@ -1894,15 +2022,26 @@ class App:
         self.busy = False
         self.match()
 
-    def capture(self, hotkey=False):
+    def capture(self, hotkey=False, action=None, cursor=None):
         if self.capture_pending:
             return
+        if hotkey and action == ACTION_MARK:
+            action = self.selected_mark_action()
         self.end_drag()
         self.capture_pending = True
         self.generation += 1
         self.busy = False
         self.registration = None
-        self.status.set('正在截图定位……' if hotkey else '3 秒后截图，请切回游戏打开地图。')
+        self.pending_mark = None
+        if hotkey and action == ACTION_TARGET:
+            self.status.set('正在识别鼠标位置并添加目标……')
+        elif hotkey and action == ACTION_MORTAR:
+            self.status.set('正在识别鼠标位置并设置炮位……')
+        else:
+            self.status.set('正在截图定位……' if hotkey else '3 秒后截图，请切回游戏打开地图。')
+        if action in MARK_ACTIONS:
+            self.pending_mark = {'token': self.generation, 'action': action,
+                                 'cursor': cursor, 'image_point': None}
         self.root.withdraw()
         if getattr(self, 'overlay', None) is not None:
             self.overlay.suspend()
@@ -1911,9 +2050,15 @@ class App:
     def finish_capture(self):
         self.capture_after = None
         try:
-            self.set_image(capture_monitor())
+            image = capture_monitor()
+            pending = self.pending_mark
+            if pending is not None and pending.get('cursor') is not None:
+                bounds = foreground_monitor_bounds()
+                pending['image_point'] = frame_point(pending['cursor'], bounds, image.size)
+            self.set_image(image)
             self.capture_status.set(f'已截图定位 {datetime.now():%H:%M:%S}')
         except Exception as exc:
+            self.pending_mark = None
             self.status.set('截图失败：' + str(exc))
         finally:
             self.capture_pending = False
@@ -1927,9 +2072,46 @@ class App:
         if path:
             try:
                 with Image.open(path) as im:
+                    self.pending_mark = None
                     self.set_image(im.copy())
             except Exception as exc:
                 self.status.set('图片读取失败：' + str(exc))
+
+    def finish_pointer_mark(self, pending, located_message):
+        """Add a target or mortar at the cursor after terrain matching succeeds."""
+        if pending is None:
+            self.status.set(located_message)
+            return
+        if pending.get('action') not in MARK_ACTIONS:
+            self.status.set(located_message)
+            return
+        if pending.get('cursor') is None:
+            self.status.set(located_message + '未能读取鼠标位置，未标点。')
+            return
+        point = pending.get('image_point')
+        if point is None:
+            self.status.set(located_message + '鼠标不在截取的显示器范围内，未标点。')
+            return
+        try:
+            position = pointer_map_position(self.registration, self.map_bounds, point)
+        except ValueError as exc:
+            self.status.set(located_message + '未标点：' + str(exc))
+            return
+        if position is None:
+            self.status.set(located_message + '鼠标不在可见地图内，仅定位视角。')
+            return
+        if pending['action'] == ACTION_MORTAR:
+            self.set_mortar(position)
+            message = f'已按鼠标位置设置炮位（{position[0]:.1f}, {position[1]:.1f}），射程已更新。'
+            action_label = '炮位'
+        else:
+            identifier = self.add_target(position)
+            label = self.target_label(identifier)
+            message = (f'已按鼠标位置添加目标 {label}（{position[0]:.1f}, '
+                       f'{position[1]:.1f}），可在原图拖动微调。')
+            action_label = label
+        self.status.set(message)
+        self.capture_status.set(f'已按鼠标标记{action_label} {datetime.now():%H:%M:%S}')
 
     def match(self):
         if self.image is None:
@@ -1962,6 +2144,7 @@ class App:
                 return
             if not accepted:
                 self.busy = False
+                self.pending_mark = None
                 self.status.set('未切换，已保留当前地图、视角和点位。')
                 return
         self.status.set('正在核对地形，首次使用会下载地图资源……')
@@ -2024,6 +2207,7 @@ class App:
             if getattr(self, 'overlay', None) is not None:
                 self.overlay.resume()
         self.capture_pending = False
+        self.pending_mark = None
         self.image = self.registration = self.map_bounds = self.last_region = None
         self.clear_points()
         self.capture_status.set('截图已清空；原图可继续使用')
@@ -2348,6 +2532,7 @@ class App:
             self.canvas.create_rectangle(*v.to_screen(x0,y0), *v.to_screen(x1,y1), outline='#24b9ac', width=2, dash=(8,5))
         icon_scale = self.marker_scale()
         label_offset = 20 * icon_scale + 3
+        target_labels = self.target_label_map()
         colors = ['#ffbf69','#73c8ff','#dcabff','#ff8fa3','#a7df83','#f3dd6a']
         distance_labels = []
         for target in self.plan.targets:
@@ -2377,7 +2562,7 @@ class App:
             entry = self.solutions.get(identifier)
             has_spread = entry and 'spread_h' in entry and self.show_spread.get()
             draw_target(self.canvas,x,y,color,identifier == self.plan.active_id and not has_spread,icon_scale)
-            self.draw_map_text(x,y-label_offset,f'T{identifier}',color,anchor='s')
+            self.draw_map_text(x,y-label_offset,target_labels.get(identifier,'—'),color,anchor='s')
             if entry:
                 angle = entry.get('angle', '—').replace(' 密位', '')
                 text = f'{entry["bearing"]:.1f}°  {angle}'
@@ -2581,17 +2766,27 @@ class App:
         menu = self.map_menu = tk.Menu(self.root, tearoff=False, font=('Microsoft YaHei UI',10),
                                       background=PANEL, foreground=TEXT, activebackground=ACTIVE,
                                       activeforeground=TEXT, borderwidth=1, relief='flat')
-        menu.add_command(label='设为炮位',command=lambda: self.set_mortar(position))
-        menu.add_command(label='添加目标',command=lambda: self.add_target(position))
-        hit = self.hit_target(event.x,event.y)
-        if hit is not None:
-            menu.add_separator()
-            menu.add_command(label=f'选中 T{hit}',command=lambda: self.select_target(hit))
-            menu.add_command(label=f'删除 T{hit}',command=lambda: self.delete_target(hit))
-        elif self.plan.active_id is not None:
-            menu.add_separator()
-            menu.add_command(label=f'将 T{self.plan.active_id} 移到这里',
-                             command=lambda: self.move_active_target(position))
+        marker = self.hit_marker(event.x, event.y)
+        if marker is not None:
+            kind, identifier = marker
+            if kind == 'mortar':
+                menu.add_command(label='将炮位转为目标', command=self.mortar_to_target)
+            else:
+                label = self.target_label(identifier)
+                replace = '（清除原炮位）' if self.plan.mortar is not None else ''
+                menu.add_command(label=f'将 {label} 设为炮位{replace}',
+                                 command=lambda i=identifier: self.convert_target_to_mortar(i))
+                menu.add_separator()
+                menu.add_command(label=f'选中 {label}', command=lambda i=identifier: self.select_target(i))
+                menu.add_command(label=f'删除 {label}', command=lambda i=identifier: self.delete_target(i))
+        else:
+            menu.add_command(label='设为炮位', command=lambda: self.set_mortar(position))
+            menu.add_command(label='添加目标', command=lambda: self.add_target(position))
+            if self.plan.active_id is not None:
+                label = self.target_label(self.plan.active_id)
+                menu.add_separator()
+                menu.add_command(label=f'将 {label} 移到这里',
+                                 command=lambda: self.move_active_target(position))
         try:
             menu.tk_popup(event.x_root,event.y_root)
         finally:
@@ -2605,7 +2800,7 @@ class App:
             return False
         self.root.clipboard_clear()
         self.root.clipboard_append(f'{active["bearing"]:.1f}°  {active["angle"]}')
-        self.status.set(f'T{identifier} 的方位和仰角已复制到剪贴板。')
+        self.status.set(f'{self.target_label(identifier)} 的方位和仰角已复制到剪贴板。')
         if getattr(self, 'target_results', None) is not None:
             self.target_results.show_copied(identifier)
         return True

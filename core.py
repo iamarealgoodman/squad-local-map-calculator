@@ -84,6 +84,18 @@ def fetch(url):
     with urlopen(req, timeout=25) as response:
         return response.read()
 
+
+def source_label(url):
+    host = (urlsplit(url).hostname or '').lower()
+    if host.endswith('gitee.com'):
+        return 'Gitee'
+    if host.endswith('githubusercontent.com') or host.endswith('github.com'):
+        return 'GitHub'
+    if host.endswith('squad.wiki'):
+        return '中文社区'
+    return host or '数据源'
+
+
 def write_cache(path, data):
     with NamedTemporaryFile(dir=path.parent, delete=False) as file:
         temporary = Path(file.name)
@@ -187,7 +199,7 @@ class MapStore:
         except (OSError, ValueError, TypeError):
             pass
         if self.catalog_source is None:
-            self.catalog_source = DATA_SOURCES[-1]
+            self.catalog_source = DATA_SOURCES[0]
         return self.catalog_source
 
     def _load_remote_catalog(self):
@@ -211,12 +223,11 @@ class MapStore:
             return index, weapons
 
     def resource_urls(self, relative):
-        active = self._read_source()
-        sources = []
-        if active:
-            sources.append(active)
-        sources.extend(source for source in DATA_SOURCES if source not in sources)
-        return [source_url(source, relative) for source in sources]
+        # Keep every map resource on the same priority order as the catalog.
+        # Otherwise a cache that remembered GitHub as its last working catalog
+        # would silently keep downloading large images from GitHub after Gitee
+        # became the preferred source.
+        return [source_url(source, relative) for source in DATA_SOURCES]
 
     def catalog(self):
         with self.lock:
@@ -246,11 +257,11 @@ class MapStore:
             self.index = index
         return self.index['maps']
 
-    def reference(self, url):
+    def reference(self, url, activity=None):
         with self.lock:
-            return self._reference(url)
+            return self._reference(url, activity)
 
-    def _reference(self, url):
+    def _reference(self, url, activity=None):
         _, params = parse_url(url)
         self._catalog()
         slug = params['map']
@@ -272,6 +283,8 @@ class MapStore:
             raw = None
             for resource_url in self.resource_urls(f'{slug}/{filename}'):
                 try:
+                    if activity:
+                        activity(source_label(resource_url))
                     raw = fetch(resource_url)
                     image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
                     if image is not None:

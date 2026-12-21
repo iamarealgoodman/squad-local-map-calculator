@@ -2,13 +2,13 @@
 
 DATA_SOURCES = (
     {
-        'label': 'GitHub 数据仓库',
-        'root': 'https://raw.githubusercontent.com/iamarealgoodman/squad-local-map-data/main/mortar',
+        'label': 'Gitee 数据仓库',
+        'root': 'https://gitee.com/geng_shen_admin/squad-local-map-data/raw/main/mortar',
         'kind': 'owned',
     },
     {
-        'label': 'Gitee 数据仓库',
-        'root': 'https://gitee.com/geng_shen_admin/squad-local-map-data/raw/main/mortar',
+        'label': 'GitHub 数据仓库',
+        'root': 'https://raw.githubusercontent.com/iamarealgoodman/squad-local-map-data/main/mortar',
         'kind': 'owned',
     },
     {

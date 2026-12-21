@@ -61,7 +61,8 @@ DEFAULT_APPEARANCE = {'mortar': '#69dfb3', 'target': '#ff555f',
                       'range': '#ffad38', 'minimum_range': '#d89d68'}
 W_NAMES = {'Mortar': '81/82毫米迫击炮', 'Tech.Mortar': '皮卡迫击炮',
            'HellCannon': '地狱炮', 'M1064M121': 'M121自行迫击炮',
-           'BM-21Grad': 'BM-21冰雹', 'Mk19': 'Mk19', 'BTR4-AGS': 'BTR-4 AGS'}
+           'BM-21Grad': 'BM-21冰雹', 'Mk19': 'Mk19', 'BTR4-AGS': 'BTR-4 AGS',
+           'UB-32': 'UB-32火箭巢', 'Tech.UB-32': '皮卡UB-32火箭巢'}
 
 
 def foreground_monitor_bounds():
@@ -741,6 +742,26 @@ class App:
         for row, (text, command) in enumerate((('全图', self.fit_map), ('识别区域', self.fit_region)), 1):
             ttk.Button(navigation, text=text, command=command, style='MapNav.TButton').grid(
                 row=row, column=0, columnspan=2, sticky='ew', padx=1, pady=1)
+        self.map_progress_title = tk.StringVar(value='正在加载地图数据')
+        self.map_progress_message = tk.StringVar(value='正在准备地图资源……')
+        self.map_progress_percent = tk.StringVar(value='0%')
+        self.map_progress_value = tk.DoubleVar(value=0)
+        self.map_progress_frame = tk.Frame(
+            self.canvas, background=PANEL, padx=18, pady=14,
+            highlightthickness=1, highlightbackground=BORDER)
+        tk.Label(self.map_progress_frame, textvariable=self.map_progress_title,
+                 background=PANEL, foreground=TEXT,
+                 font=('Microsoft YaHei UI', 11, 'bold')).pack(anchor='w')
+        progress_row = tk.Frame(self.map_progress_frame, background=PANEL)
+        progress_row.pack(fill='x', pady=(8, 6))
+        tk.Label(progress_row, textvariable=self.map_progress_message,
+                 background=PANEL, foreground=MUTED,
+                 font=('Microsoft YaHei UI', 9)).pack(side='left', fill='x', expand=True)
+        tk.Label(progress_row, textvariable=self.map_progress_percent,
+                 background=PANEL, foreground=ACCENT,
+                 font=('Microsoft YaHei UI', 9, 'bold')).pack(side='right', padx=(14, 0))
+        ttk.Progressbar(self.map_progress_frame, variable=self.map_progress_value,
+                        maximum=100, mode='determinate', length=340).pack(fill='x')
         info = ttk.Frame(s)
         info.pack(fill='x', pady=(7, 2))
         ttk.Label(info, textvariable=self.hotkey_status, style='Muted.TLabel').pack(side='left')
@@ -771,20 +792,58 @@ class App:
                 self.events.put(('catalog_error', 0, str(exc)))
         threading.Thread(target=work, daemon=True).start()
 
+    def show_map_progress(self, title='正在加载地图数据'):
+        self.map_progress_title.set(title)
+        self.map_progress_message.set('正在准备地图资源……')
+        self.map_progress_percent.set('0%')
+        self.map_progress_value.set(0)
+        self.map_progress_frame.place(relx=.5, rely=.5, anchor='center')
+        self.map_progress_frame.lift()
+
+    def update_map_progress(self, message, percent):
+        percent = max(0, min(100, float(percent)))
+        self.map_progress_message.set(message)
+        self.map_progress_percent.set(f'{percent:.0f}%')
+        self.map_progress_value.set(percent)
+
+    def hide_map_progress(self):
+        self.map_progress_frame.place_forget()
+
     @staticmethod
-    def prepare_bundle(store, url):
-        meta, reference = store.reference(url)
-        height = load_height(store, meta)
+    def prepare_bundle(store, url, progress=None):
+        def report(message, fraction):
+            if progress:
+                progress(message, int(round(max(0, min(1, fraction)) * 100)))
+
+        report('正在加载高清底图', .03)
+        meta, reference = store.reference(
+            url, activity=lambda label: report(f'正在从 {label} 下载高清底图', .05))
+        report('高清底图已加载', .45)
+
+        def height_progress(message, done, total):
+            fraction = done / total if total else 0
+            report(message, .45 + .5 * fraction)
+
+        height = load_height(store, meta, progress=height_progress)
+        report('正在生成地图缩放缓存', .96)
         pyramid = RasterPyramid(Image.fromarray(cv2.cvtColor(reference, cv2.COLOR_BGR2RGB)))
+        report('地图数据加载完成', 1)
         return meta, reference, height, pyramid
 
-    def bundle(self, url):
+    def bundle(self, url, progress=None):
         slug = parse_url(url)[1]['map']
         store, bundles, lock = self.resources
-        with lock:
+        acquired = lock.acquire(blocking=False)
+        if not acquired and progress:
+            progress('正在等待上一项地图数据加载完成', 0)
+        if not acquired:
+            lock.acquire()
+        try:
             if slug not in bundles:
-                bundles[slug] = self.prepare_bundle(store, url)
+                bundles[slug] = self.prepare_bundle(store, url, progress)
             return bundles[slug]
+        finally:
+            lock.release()
 
     def install_catalog(self, maps, weapons):
         self.maps, self.weapons = maps, weapons
@@ -1725,15 +1784,19 @@ class App:
                     self.apply_favorite_status(kind, data)
                 elif kind in ('map', 'map_error') and token == self.map_generation:
                     if kind == 'map_error':
+                        self.hide_map_progress()
                         self.status.set('地图资源加载失败：' + data)
                         if self.follower.active:
                             self.root.after(30000, lambda generation=token: self.retry_follow_map(generation))
                     else:
+                        self.hide_map_progress()
                         self.apply_map(data)
                         self.fit_map()
                         self.status.set(
                             f'原图已加载，可直接选点。{self.hotkey_config["label"]} '
                             '会定位并在鼠标处自动标点：先炮位，后目标。' + self.height.description)
+                elif kind == 'map_progress' and token == self.map_generation:
+                    self.update_map_progress(*data)
                 elif kind == 'caption' and token == self.generation:
                     self.check_caption(token, *data)
                 elif kind in ('match', 'error') and token == self.generation:
@@ -1822,9 +1885,14 @@ class App:
         self.draw()
         self.calculate()
         self.status.set('正在加载高清底图与高度数据，首次需要联网下载……')
+        self.show_map_progress('正在加载 ' + self.map_choice.get())
+
+        def report(message, percent):
+            self.events.put(('map_progress', token, (message, percent)))
+
         def work():
             try:
-                self.events.put(('map', token, self.bundle(url)))
+                self.events.put(('map', token, self.bundle(url, report)))
             except Exception as exc:
                 self.events.put(('map_error', token, str(exc)))
         threading.Thread(target=work, daemon=True).start()
@@ -1921,13 +1989,18 @@ class App:
 
     @staticmethod
     def angle_text(result, weapon):
-        if weapon['unit'] == 'mil':
-            return f'{result["mil"]:.0f} 密位'
-        if weapon['unit'] == 'degMin':
-            degrees = abs(result['elevation'])
-            sign = '-' if result['elevation'] < 0 else ''
-            return f'{sign}{int(degrees)}°{(degrees % 1)*60:.1f}′'
-        return f'{result["elevation"]:.2f}°'
+        unit = weapon['unit']
+        precision = int(weapon.get('elevationPrecision', 0) or 0)
+        if unit == 'mil':
+            return f'{result["mil"]:.{precision}f} 密位'
+        if unit == 'degMin':
+            # squad.wiki floors the degree part, then rounds the remainder to
+            # whole minutes. Keep negative angles in that same representation.
+            degrees = result['elevation']
+            whole = math.floor(degrees)
+            minutes = math.floor((degrees - whole) * 60 + .5)
+            return f'{whole}°{minutes:02d}′'
+        return f'{result["elevation"]:.{max(1, precision)}f}°'
 
     def refresh_plan(self, persist=True):
         self.sync_points()

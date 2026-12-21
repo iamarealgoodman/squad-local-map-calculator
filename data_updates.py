@@ -102,7 +102,7 @@ def compare_catalogs(old_index, new_index, old_weapons, new_weapons, weapon_name
         name = weapon_names.get(item['name'], item['name'])
         if item.get('mod'):
             name += f'（{item["mod"]}）'
-        if item.get('mod') or item.get('deceleration'):
+        if item.get('mod'):
             name += ' · 暂不支持本地解算'
         return name
 

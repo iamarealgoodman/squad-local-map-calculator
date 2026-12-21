@@ -1,17 +1,16 @@
 {
-  "version": "1.3.7",
-  "title": "单键自动标点与悬浮窗锁定",
+  "version": "1.3.8",
+  "title": "1 米高精度、完整原版武器与加载进度",
   "notes": [
-    "标点快捷键合并为一个并保留自定义：定位后在鼠标处自动落点，没有炮位时先设炮位，之后连续添加目标。",
-    "右键目标可转换为炮位，替换已有炮位前会确认；右键炮位也可转换为目标。",
-    "目标改用地图网格编号显示，同一网格内增加本地后缀，不再显示全局递增编号。",
-    "置顶悬浮窗标题由“迫击炮解算”改为通用的“目标解算”。",
-    "悬浮窗新增锁定：锁定后启用鼠标穿透并禁止激活，不会拦截游戏操作；需回到主程序的“目标结果”栏解锁，状态会保存。"
+    "高度数据优先加载 1 米分块，资源不可用时自动回退 2 米；27 张地图的 1 米数据均已同步到自有数据镜像。",
+    "补全全部原版武器，包括 UB-32 与皮卡 UB-32 火箭巢，并实现减速火箭弹道、飞行时间和射程范围计算。",
+    "地图数据加载改为 Gitee 优先、GitHub 次之、中文社区回退。",
+    "首次打开地图时显示底图、1 米分块、数据源和百分比进度，不再只显示静态加载提示。"
   ],
   "downloads": {
-    "gitee": "https://gitee.com/geng_shen_admin/squad-local-map-calculator/releases/download/v1.3.7/SquadMapCalculator-Setup-1.3.7.exe",
-    "github": "https://github.com/iamarealgoodman/squad-local-map-calculator/releases/download/v1.3.7/SquadMapCalculator-Setup-1.3.7.exe"
+    "gitee": "https://gitee.com/geng_shen_admin/squad-local-map-calculator/releases/download/v1.3.8/SquadMapCalculator-Setup-1.3.8.exe",
+    "github": "https://github.com/iamarealgoodman/squad-local-map-calculator/releases/download/v1.3.8/SquadMapCalculator-Setup-1.3.8.exe"
   },
-  "sha256": "e5703fe9bc5f424b44422d61a33d7ed84f3243cf9bc6440cb41210f35f41b23a",
-  "size": 88459192
+  "sha256": "570433198721b59ac098889ae261589057e8a00b6c9ee681db463c5cf7fcf58b",
+  "size": 88467581
 }
